@@ -28,6 +28,8 @@ def _settings():
 
 PROJECT = os.environ.get("FUV_GEMINI_PROJECT") or _settings().get("project")
 ENGINE = os.environ.get("FUV_GEMINI_ENGINE") or _settings().get("engine")
+# Browser for the automatic sign-in, e.g. "firefox" (else the system default). settings.json "browser".
+LOGIN_BROWSER = os.environ.get("FUV_GEMINI_BROWSER") or _settings().get("browser") or ""
 URL = (("https://discoveryengine.googleapis.com/v1alpha/projects/%s/locations/global/"
         "collections/default_collection/engines/%s/assistants/default_assistant:streamAssist"
         % (PROJECT, ENGINE)) if PROJECT and ENGINE else None)

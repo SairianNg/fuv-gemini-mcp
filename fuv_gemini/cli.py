@@ -24,7 +24,12 @@ def setup(path):
     except (OSError, ValueError, KeyError, TypeError):
         print("fuv-gemini setup: %s is missing or not a valid fuv-settings.json" % path, file=sys.stderr)
         return 1
-    for dest, data in ((SETTINGS, {"project": d["project"], "engine": d["engine"]}), (LOGIN_CONFIG, login)):
+    try:   # keep your own keys (e.g. "browser") when settings are updated
+        with open(SETTINGS, encoding="utf-8") as f:
+            mine = {k: v for k, v in json.load(f).items() if k not in ("project", "engine")}
+    except (OSError, ValueError, AttributeError):
+        mine = {}
+    for dest, data in ((SETTINGS, dict(mine, project=d["project"], engine=d["engine"])), (LOGIN_CONFIG, login)):
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)

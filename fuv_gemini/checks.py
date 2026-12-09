@@ -60,6 +60,8 @@ def check_specs(checks):
             if "probe" in c:
                 if not isinstance(c["probe"], str) or not c["probe"].strip() or len(c["probe"]) > 2000:
                     raise ValueError("probe must be a non-empty string of at most 2000 chars")
+            if "timeout_s" in c and not (isinstance(c["timeout_s"], (int, float)) and 5 <= c["timeout_s"] <= 90):
+                raise ValueError("timeout_s is seconds for page load and probe, 5 to 90")
         elif "cmd" in c:
             if "probe" in c:
                 raise ValueError("probe is only supported on page checks")
@@ -99,11 +101,14 @@ def _page_facts(top, specs):
         entry = {"name": c["name"], "path": c["page"], "widths": c.get("widths", [390, 1280]), "actions": acts}
         if "probe" in c:
             entry["probe"] = c["probe"]
+        if "timeout_s" in c:
+            entry["timeout_s"] = c["timeout_s"]
         pages.append(entry)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump({"root": str(root), "pages": pages}, f)
     try:
-        r = subprocess.run([NODE, config.CHECK_PAGE, f.name], capture_output=True, text=True, timeout=240,
+        slow = sum(2 * p.get("timeout_s", 0) * len(p["widths"]) for p in pages)   # load + probe per width
+        r = subprocess.run([NODE, config.CHECK_PAGE, f.name], capture_output=True, text=True, timeout=240 + slow,
                            cwd=tempfile.gettempdir(), env=dict(os.environ, NODE_PATH=PW_MODULES))
     finally:
         os.unlink(f.name)

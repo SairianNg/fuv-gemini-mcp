@@ -62,7 +62,9 @@ gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"
 
 The login lasts about 12 hours. After that, fuv-gemini opens this sign-in again by itself when a job
 starts. If it opens in the wrong browser, put `BROWSER=firefox ` (or your browser) in front of the
-Linux/macOS command.
+Linux/macOS command. To make that automatic sign-in use a particular browser, add `"browser": "firefox"`
+(or the full path, e.g. `/snap/bin/firefox`) to `settings.json` in `~/.local/share/fuv-gemini/`
+(Windows: `%LOCALAPPDATA%\fuv-gemini\`).
 
 ### 3. Test
 

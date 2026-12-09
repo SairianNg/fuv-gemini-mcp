@@ -3,7 +3,7 @@ import json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import GCLOUD, GCLOUD_DIR, LOGIN_CONFIG
+from .config import GCLOUD, GCLOUD_DIR, LOGIN_BROWSER, LOGIN_CONFIG
 
 
 LOGIN_CMD = [GCLOUD, "auth", "login", "--login-config=" + LOGIN_CONFIG]
@@ -90,8 +90,12 @@ def auto_login(why):
                          % (why, LOGIN_WAIT))
         try:
             env = _desktop_env()
+            if LOGIN_BROWSER and not env.get("BROWSER"):
+                env["BROWSER"] = LOGIN_BROWSER + " %s"
             if sys.platform.startswith("linux"):
-                if not env.get("BROWSER") and _shutil.which("systemd-run"):
+                if LOGIN_BROWSER and _shutil.which("systemd-run"):
+                    env["BROWSER"] = "systemd-run --user --quiet --collect " + LOGIN_BROWSER + " %s"
+                elif not env.get("BROWSER") and _shutil.which("systemd-run"):
                     # open the tab from the desktop session, not as a child of this process: a browser started
                     # from a sandboxed shell or MCP server can crash before it shows (seen 8 Dec: zygote error)
                     env["BROWSER"] = "systemd-run --user --quiet --collect xdg-open %s"

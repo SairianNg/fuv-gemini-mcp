@@ -1,7 +1,7 @@
 // fuv-gemini page check: node check-page.js CONFIG.json
 // CONFIG: {"root": dir served as the site, "pages": [{"path": "/beta/x/", "widths": [390,1280],
 //          "actions": [{"upload": ["#file", "/abs/file.dxf"]}, {"click_center": "canvas"}, {"wait": 500}],
-//          "probe": "return {ok: true};"}]}
+//          "probe": "return {ok: true};", "timeout_s": 20}]}   timeout_s: page load and probe, 5..90 (default 20 / 10)
 // Serves ONLY `root` on 127.0.0.1 (random port), blocks every other request (no network), and prints
 // JSON facts per page+width: errors, sideways scroll, clipped text, line counts of small controls,
 // hard-to-read text, visible controls. The harness compares them with the same check on the baseline.
@@ -12,7 +12,7 @@ const ROOT = fs.realpathSync(path.resolve(cfg.root));
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.webp': 'image/webp', '.woff2': 'font/woff2', '.woff': 'font/woff', '.otf': 'font/otf', '.ttf': 'font/ttf',
-  '.ico': 'image/x-icon', '.gif': 'image/gif' };
+  '.ico': 'image/x-icon', '.gif': 'image/gif', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json' };
 
 const server = http.createServer((req, res) => {
   let p;
@@ -107,7 +107,9 @@ function facts() {
   const base = 'http://127.0.0.1:' + server.address().port;
   // network off beyond ctx.route (which misses WebSocket and WebRTC): dead proxy, no DNS, no UDP
   const browser = await chromium.launch({ args: ['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>;127.0.0.1',
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    // software WebGL, so WebGL/WebGPU apps (CAD, 3D viewers) can start headless
+    '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const out = [];
   for (const pg of cfg.pages) {
     for (const w of pg.widths || [390, 1280]) {
@@ -121,7 +123,8 @@ function facts() {
       page.on('response', q => { if (q.status() >= 400) errors.push('HTTP ' + q.status() + ': ' + q.url().slice(base.length)); });
       let f;
       try {
-        await page.goto(base + pg.path, { waitUntil: 'load', timeout: 20000 });
+        const lim = Math.min(90, Math.max(5, Number(pg.timeout_s) || 0));
+        await page.goto(base + pg.path, { waitUntil: 'load', timeout: (pg.timeout_s ? lim : 20) * 1000 });
         await page.waitForTimeout(600);
         for (const a of pg.actions || []) {
           if (a.upload) await page.setInputFiles(a.upload[0], a.upload[1]);
@@ -138,7 +141,8 @@ function facts() {
             ev.catch(() => {});
             const r = await Promise.race([
               ev,
-              new Promise((_, rej) => { tid = setTimeout(() => rej(new Error('probe timed out after 10s')), 10000); })
+              new Promise((_, rej) => { const ps = pg.timeout_s ? lim : 10;
+                tid = setTimeout(() => rej(new Error('probe timed out after ' + ps + 's')), ps * 1000); })
             ]);
             if (r && typeof r === 'object' && !Array.isArray(r) && typeof r.ok === 'boolean') {
               f.probe = { ok: r.ok, value: JSON.stringify(r).slice(0, 500) };
