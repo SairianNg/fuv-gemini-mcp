@@ -1,0 +1,6 @@
+node_modules/
+__pycache__/
+*.bak*
+.env
+fuv-settings.json
+settings.json

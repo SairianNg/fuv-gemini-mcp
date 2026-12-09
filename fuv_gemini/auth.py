@@ -1,0 +1,141 @@
+"""Sign-in: the gcloud token, automatic sign-in when it has expired, and the 10 h renew/warning."""
+import json, os, subprocess, sys, urllib.error, urllib.request
+import re as _re, time as _time, uuid as _uuid
+import shutil as _shutil
+from pathlib import Path as _Path
+from .config import GCLOUD, GCLOUD_DIR, LOGIN_CONFIG
+
+
+LOGIN_CMD = [GCLOUD, "auth", "login", "--login-config=" + LOGIN_CONFIG]
+LOGIN_HINT = ('gcloud auth login --login-config="$env:APPDATA\\gcloud\\fuv-wif-login.json"'
+              if sys.platform == "win32" else
+              "gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json")
+LOGIN_WAIT = 300          # seconds to finish the sign-in in the browser
+LOGIN_AGE_RENEW = 10      # hours: renew before a job starts (FUV's login lasts about 12 h)
+
+
+def _print_token():
+    r = subprocess.run([GCLOUD, "auth", "print-access-token"], capture_output=True, text=True)
+    return r.stdout.strip() if not r.returncode else ""
+
+
+DESKTOP_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY")
+
+
+def _desktop_env():
+    """The environment with the desktop session's display added when it is missing (MCP servers and
+    agent shells often start without DISPLAY; gcloud then falls back to asking for a pasted code)."""
+    env = dict(os.environ)
+    if not sys.platform.startswith("linux") or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return env
+    try:
+        out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return env
+    for line in out.splitlines():
+        k, _, v = line.partition("=")
+        if k in DESKTOP_VARS and v and not env.get(k):
+            env[k] = v
+    return env
+
+
+class _Lock:
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        if sys.platform == "win32":
+            import msvcrt
+            self.fh = open(self.path, "a+b")
+            self.fh.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    _time.sleep(0.2)
+        else:
+            import fcntl
+            self.fh = open(self.path, "w")
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self.fh
+
+    def __exit__(self, *exc):
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self.fh.seek(0)
+                try:
+                    msvcrt.locking(self.fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        finally:
+            self.fh.close()
+
+
+def auto_login(why):
+    """Run the official gcloud sign-in: it opens the browser, and the FUV Microsoft sign-in goes through
+    when the browser is already signed in. No clicking or scraping by us. One at a time (lock file);
+    a second job waiting on the lock just reuses the new sign-in. Off with FUV_GEMINI_AUTO_LOGIN=0."""
+    if os.environ.get("FUV_GEMINI_AUTO_LOGIN", "1") == "0":
+        return False
+    lock = os.path.expanduser("~/.cache/fuv-gemini/login.lock")
+    before = _signin_time()
+    with _Lock(lock):
+        if _signin_time() != before and _print_token():   # someone else signed in while we waited
+            return True
+        sys.stderr.write("fuv-gemini: %s; opening the FUV sign-in in your browser (waits %d s)...\n"
+                         % (why, LOGIN_WAIT))
+        try:
+            env = _desktop_env()
+            if sys.platform.startswith("linux"):
+                if not env.get("BROWSER") and _shutil.which("systemd-run"):
+                    # open the tab from the desktop session, not as a child of this process: a browser started
+                    # from a sandboxed shell or MCP server can crash before it shows (seen 8 Dec: zygote error)
+                    env["BROWSER"] = "systemd-run --user --quiet --collect xdg-open %s"
+                if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+                    sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; sign in by hand\n")
+                    return False
+            r = subprocess.run(LOGIN_CMD, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr,
+                               timeout=LOGIN_WAIT, env=env)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            sys.stderr.write("fuv-gemini: sign-in did not finish: %s\n" % e)
+            return False
+        return r.returncode == 0
+
+
+def token():
+    t = _print_token()
+    if not t and auto_login("not signed in"):
+        t = _print_token()
+    if not t:
+        raise RuntimeError("Not signed in. Run: " + LOGIN_HINT)
+    return t
+
+
+def _signin_time():
+    f = os.path.join(GCLOUD_DIR, "credentials.db")
+    return os.path.getmtime(f) if os.path.exists(f) else 0
+
+
+def renew_if_old():
+    """Before a job: sign in again when the login is near its ~12 h end, so it doesn't expire mid-job."""
+    t = _signin_time()
+    if t and (_time.time() - t) / 3600 > LOGIN_AGE_RENEW:
+        auto_login("signed in %.1f h ago (login lasts about 12 h)" % ((_time.time() - t) / 3600))
+
+
+def login_warning():
+    """FUV's federated login lasts about 12 h from sign-in (seen 7 Dec 2026). Warn when little is left.
+    Sign-in time = when gcloud last wrote its credentials file (a sign-in rewrites it)."""
+    f = os.path.join(GCLOUD_DIR, "credentials.db")
+    if not os.path.exists(f):
+        return None
+    age = (_time.time() - os.path.getmtime(f)) / 3600
+    if age > 10:
+        return ("signed in %.1f h ago; the FUV login lasts about 12 h, so it may expire during this job. "
+                "Sign in again first: %s" % (age, LOGIN_HINT))
+    return None
+

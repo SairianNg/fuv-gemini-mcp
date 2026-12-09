@@ -1,0 +1,126 @@
+# fuv-gemini
+
+Use FUV's Gemini Enterprise (the Gemini you get with your Fulbright account) from Claude Code, Codex
+or your terminal. It can answer questions, and it can run small background jobs: read a project,
+edit a **throwaway copy** of it, and check its own work in a browser. You review the diff before
+anything touches your real files.
+
+**For FUV students only.** It runs on *your own* FUV Gemini Enterprise licence and nothing else.
+
+## Rules (read these first)
+
+1. **One person, one seat.** Sign in with your own FUV account. Never share your sign-in, a token,
+   or run it for other people. No extra accounts to get more quota.
+2. **Keep `fuv-settings.json` inside FUV.** The code is public; FUV's ids and sign-in settings are
+   not in it. They come in a small private file, `fuv-settings.json`, that you get from another FUV
+   student. Never commit it or post it.
+3. **Gemini makes mistakes.** Check its answers and review every diff before you use it.
+4. Gemini can read your Outlook through the FUV app. Don't ask it to dig through mail for others.
+5. Keep Gemini's "memory" settings off in the Gemini web app; they corrupt answers.
+
+## Install (Linux, macOS or Windows)
+
+**You need:** git, Python 3.9+, the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install)
+(`gcloud`), and the private `fuv-settings.json` file from another FUV student.
+Node 18+ is optional: it turns on page checks. If you add Node later, run the installer again.
+
+### 1. Install
+
+**Linux / macOS** (Windows WSL works the same way):
+
+```bash
+git clone https://github.com/SairianNg/fuv-gemini-mcp.git && cd fuv-gemini-mcp
+./install.sh ~/Downloads/fuv-settings.json      # wherever you saved it
+```
+
+**Windows (PowerShell):**
+
+```powershell
+git clone https://github.com/SairianNg/fuv-gemini-mcp.git; cd fuv-gemini-mcp
+powershell -ExecutionPolicy Bypass -File install.ps1 "$HOME\Downloads\fuv-settings.json"
+```
+
+Got a zip instead? Unzip it, open a terminal in the `fuv-gemini-mcp` folder, and skip the
+`git clone` line.
+
+If the installer says to add a folder to your PATH (`~/.local/bin`, or on Windows
+`%LOCALAPPDATA%\fuv-gemini\bin`), do that and open a new terminal before step 3.
+
+### 2. Sign in with your own FUV account
+
+A browser tab opens; sign in with your Fulbright Microsoft account.
+
+```bash
+# Linux / macOS
+gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
+```
+
+```powershell
+# Windows (PowerShell)
+gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"
+```
+
+The login lasts about 12 hours. After that, fuv-gemini opens this sign-in again by itself when a job
+starts. If it opens in the wrong browser, put `BROWSER=firefox ` (or your browser) in front of the
+Linux/macOS command.
+
+### 3. Test
+
+```bash
+fuv-gemini --models                 # lists the models you can use
+fuv-gemini "say hi in five words"
+```
+
+### 4. Add it to your coding agent
+
+Claude Code, Linux / macOS:
+
+```bash
+claude mcp add --scope user fuv-gemini -- ~/.local/bin/fuv-gemini --mcp
+```
+
+Claude Code, Windows (PowerShell):
+
+```powershell
+claude mcp add --scope user fuv-gemini -- "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" --mcp
+```
+
+Codex: add this to `~/.codex/config.toml`, with your own home folder in the path:
+
+```toml
+[mcp_servers.fuv-gemini]
+command = "/home/YOU/.local/bin/fuv-gemini"
+# macOS:   "/Users/YOU/.local/bin/fuv-gemini"
+# Windows: 'C:\Users\YOU\AppData\Local\fuv-gemini\bin\fuv-gemini.cmd'
+args = ["--mcp"]
+```
+
+Restart the agent (or run `/mcp` in Claude Code). You should see 4 tools: `ask_fuv_gemini`,
+`gemini_agent`, `gemini_agent_result`, `gemini_notes`.
+
+## Using it
+
+- Quick question: ask your agent "ask FUV Gemini …", or `fuv-gemini "question"` in a terminal.
+- A job: your agent calls `gemini_agent` with a task and a folder. It returns a job id at once;
+  `gemini_agent_result` shows progress and, at the end, the answer and the diff.
+- With `write: true` Gemini edits a git copy in `~/.cache/fuv-gemini/snap/<id>`; your files never
+  change. Copy the parts you want after reading the diff. `fuv-gemini clean` deletes old copies.
+- `checks` (optional) let Gemini test its work: a page check opens the copy's page in a browser
+  with the network blocked and reports new problems; a `probe` is your own JS behaviour test.
+- Jobs take minutes (each step is 10–70 s). Two run at a time; more wait in a queue.
+
+Full list of tools, commands and limits: [SPEC.md](SPEC.md).
+
+## Sign-in trouble
+
+- `No FUV settings yet` → run `fuv-gemini setup path/to/fuv-settings.json`.
+- `Not signed in` → run the sign-in command from step 2. The FUV login lasts about 12 h.
+- `HTTP 401` mid-job → your login ran out; sign in again and rerun the job.
+- `HTTP 403 PERMISSION_DENIED` → your account has no Gemini Enterprise access on FUV's project.
+  Ask the FUV Gemini Enterprise admin. Don't borrow someone else's sign-in.
+
+## Tests
+
+```bash
+python3 tests/test_harness.py      # offline, scripted fake model; page tests need Node + Playwright
+```

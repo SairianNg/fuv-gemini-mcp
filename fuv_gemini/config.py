@@ -1,0 +1,103 @@
+"""Fixed settings: models, limits, paths, and FUV's ids loaded from settings.json. Change limits here only."""
+import json, os, subprocess, sys, urllib.error, urllib.request
+import re as _re, time as _time, uuid as _uuid
+import shutil as _shutil
+from pathlib import Path as _Path
+
+
+STATE = os.path.expanduser("~/.cache/fuv-gemini-session")
+GCLOUD = _shutil.which("gcloud") or "gcloud"
+GCLOUD_DIR = (os.environ.get("CLOUDSDK_CONFIG")
+              or (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "gcloud")
+                  if sys.platform == "win32" else os.path.expanduser("~/.config/gcloud")))
+DATA_DIR = (os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "fuv-gemini")
+            if sys.platform == "win32" else os.path.expanduser("~/.local/share/fuv-gemini"))
+# FUV's ids are not in this repo: `fuv-gemini setup fuv-settings.json` saves them here (the file is
+# shared privately inside FUV). FUV_GEMINI_PROJECT / FUV_GEMINI_ENGINE override it.
+SETTINGS = os.path.join(DATA_DIR, "settings.json")
+LOGIN_CONFIG = os.path.join(GCLOUD_DIR, "fuv-wif-login.json")
+
+
+def _settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+PROJECT = os.environ.get("FUV_GEMINI_PROJECT") or _settings().get("project")
+ENGINE = os.environ.get("FUV_GEMINI_ENGINE") or _settings().get("engine")
+URL = (("https://discoveryengine.googleapis.com/v1alpha/projects/%s/locations/global/"
+        "collections/default_collection/engines/%s/assistants/default_assistant:streamAssist"
+        % (PROJECT, ENGINE)) if PROJECT and ENGINE else None)
+NO_SETTINGS = ("No FUV settings yet. Get fuv-settings.json from the person who shared fuv-gemini with you "
+               "(it is never in the repo), then run: fuv-gemini setup fuv-settings.json")
+
+
+# Gemini 4: carbon = flagship, neon = middle, hydrogen = fast everyday, argon = efficient reasoning.
+DEFAULT_MODEL = os.environ.get("FUV_GEMINI_MODEL", "gemini-4-carbon")
+ALIASES = {"carbon": "gemini-4-carbon", "neon": "gemini-4-neon", "hydrogen": "gemini-4-hydrogen",
+           "argon": "gemini-4-argon", "flash": "gemini-3.5-flash", "auto": ""}
+AGENT_MODEL = os.environ.get("FUV_GEMINI_AGENT_MODEL", "gemini-4-neon")
+RUNS = os.path.expanduser("~/.cache/fuv-gemini/runs")
+EMAIL = _re.compile(r"[A-Za-z0-9_.+-]+(?:@|%40)[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")
+DENY = _re.compile(r"(^|/)(\.git|node_modules|__pycache__|pb_data|\.venv)(/|$)|(^|/)\.env|\.(db|sqlite3?|pem|key|p12)$"
+                   r"|credential|secret|id_rsa|id_ed25519", _re.I)
+MAX_REPLY = 3000      # chars per Gemini reply: keep every step small
+MAX_WRITE_REPLY = None  # no cap on write/append/edit replies (8 Dec 2026); MAX_WRITE_LINES still applies
+WRITE_TOOLS = {"write_file", "append_file", "edit_file"}
+MAX_LINES = 150       # lines per read_file call
+MAX_OUT = 12000       # chars per tool result
+MAX_WRITE_LINES = 250  # lines per write/append/edit call (reply char cap removed 8 Dec)
+WORKSPACE_BUDGET = 1000000  # chars of open file views per prompt; the least recently used view closes beyond this.
+# Was 70,000 (79K was the biggest prompt seen at the time). 8 Dec 2026 test: one prompt of 1.5M chars (69 files)
+# answered 5/5 recall questions in 51 s; Google's cap is 800,000 tokens per chat.
+PACK_EXT = (".py", ".js", ".mjs", ".ts", ".css", ".html", ".md", ".json", ".yaml", ".yml", ".txt", ".toml", ".sh", ".sql")
+PACK_FILE_MAX = 200000  # chars; a bigger file in a packed folder is skipped (minified/vendor/data)
+RECENT_STEPS = 3          # past steps shown in full; older ones are one ledger line each
+NOTE_MAX = 2000        # max chars of the agent's pinned <YOUR_NOTES>
+MAX_CHECKS = 4         # check calls per job (the automatic one at the end is extra)
+
+
+# ---------- notes: memory between jobs, kept by the checker ----------
+# One markdown file per name in NOTES_DIR. A job given notes=<name> sees the file on every step.
+# Gemini can only SUGGEST notes (in its final); nothing it says is saved until the checker adds it.
+NOTES_DIR = os.path.join(DATA_DIR, "notes")
+NOTES_MAX = 6000  # chars per notes file; it is resent every step, so keep it short
+SNAPS = os.path.expanduser("~/.cache/fuv-gemini/snap")
+
+
+# ---------- checks: fixed, caller-chosen checks the harness runs on the snapshot ----------
+# Gemini can only say {"tool": "check", "args": {"name": ...}}; the caller (Claude/the batch file) defines
+# what each check is. Two kinds:
+#   {"name": "page", "page": "/beta/x/", "root": "site/public", "widths": [390, 1280],
+#    "actions": [{"upload": ["#file", "repo/relative/file.dxf"]}, {"click_center": "canvas"}]}
+#       Chromium opens the page from a local server that serves ONLY the snapshot's `root`; every other
+#       request is blocked. Reports NEW problems vs the same check on the baseline (before Gemini's edits).
+#   {"name": "tests", "cmd": ["npm", "test"], "cwd": "cnc-cam", "timeout": 120}
+#       runs a command in a bubblewrap sandbox (no network, home hidden, a throwaway copy of cwd).
+#       Refused when bubblewrap can't start (AppArmor blocks unprivileged user namespaces by default).
+CHECK_PAGE = os.path.join(DATA_DIR, "check-page.js")
+
+
+def _first_path(*cands):
+    for c in cands:
+        if c and os.path.exists(os.path.expanduser(c)):
+            return os.path.expanduser(c)
+    return None
+
+
+# Node and Playwright for page checks: env var, then the place install.sh puts them, then older spots.
+NODE = (os.environ.get("FUV_GEMINI_NODE") or _first_path("~/.local/opt/node/bin/node")
+        or _shutil.which("node") or "node")
+PW_MODULES = (os.environ.get("FUV_GEMINI_PW") or _first_path(os.path.join(DATA_DIR, "node_modules"),
+              "~/.npm/_npx/705bc6b22212b352/node_modules") or "")
+
+
+# ---------- notes: several names per job + an always-loaded "general" file ----------
+NOTES_TOTAL = 12000
+GROUPABLE = {"list_dir", "read_file", "grep", "query_html", "web_search"}
+STUCK_ERRORS = 4   # 4 failed steps in a row (bad reply or tool error) -> stop
+STALL_STOP = 4     # steps in a row that add nothing new (lines, results, edits, checks, facts) before stopping
+

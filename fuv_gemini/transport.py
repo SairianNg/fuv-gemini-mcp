@@ -1,0 +1,215 @@
+"""Talking to Gemini Enterprise: streamAssist requests, stream parsing, redaction, ask()."""
+import json, os, subprocess, sys, urllib.error, urllib.request
+import re as _re, time as _time, uuid as _uuid
+import shutil as _shutil
+from pathlib import Path as _Path
+from .config import ALIASES, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
+from .auth import token
+
+
+def ask(question, session=None, web=False, model=None):
+    if not URL:
+        raise RuntimeError(NO_SETTINGS)
+    body = {"query": {"text": question}}
+    if session:
+        body["session"] = session
+    tools = {}
+    if web:
+        tools["webGroundingSpec"] = {}
+    if tools:
+        body["toolsSpec"] = tools
+    model = ALIASES.get(model, model) if model is not None else DEFAULT_MODEL
+    if model:
+        body["generationSpec"] = {"modelId": model}
+    req = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": "Bearer " + token(), "x-goog-user-project": PROJECT,
+        "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            chunks = json.load(r)
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode(errors="replace")
+        try:
+            j = json.loads(msg)
+            msg = (j[0] if isinstance(j, list) else j)["error"]["message"]
+        except Exception:
+            pass
+        raise RuntimeError("HTTP %s: %s" % (e.code, msg[:500]))
+    if isinstance(chunks, dict):
+        chunks = [chunks]
+    text, sources, sess, state = [], [], None, None
+    for ch in chunks:
+        a = ch.get("answer", {})
+        state = a.get("state", state)
+        for rep in a.get("replies", []):
+            g = rep.get("groundedContent", {})
+            c = g.get("content", {})
+            if c.get("text") and not c.get("thought"):
+                text.append(c["text"])
+            for ref in g.get("textGroundingMetadata", {}).get("references", []):
+                d = ref.get("documentMetadata", {})
+                if d.get("title") or d.get("uri"):
+                    s = "%s %s" % (d.get("title", ""), d.get("uri", ""))
+                    if s.strip() not in sources:
+                        sources.append(s.strip())
+        sess = (ch.get("sessionInfo") or {}).get("session", sess)
+    out = "".join(text).strip() or "(no answer, state %s)" % state
+    if sources:
+        out += "\n\nSources:\n" + "\n".join("- " + s for s in sources[:10])
+    return out, sess
+
+
+def list_models():
+    if not URL:
+        raise RuntimeError(NO_SETTINGS)
+    base = URL.split("/assistants/")[0]
+    req = urllib.request.Request(base, headers={"Authorization": "Bearer " + token(),
+                                                "x-goog-user-project": PROJECT})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        cfg = json.load(r).get("modelConfigs", {})
+    for m, s in sorted(cfg.items()):
+        print(("on   " if s == "MODEL_ENABLED" else "off  ") + m + ("   <- default" if m == DEFAULT_MODEL else ""))
+_RESOLVED = {}
+
+
+def _resolve(u):
+    """Turn a grounding-api-redirect link into the real page url (they expire); other urls pass through."""
+    if "grounding-api-redirect" not in u:
+        return u
+    if u not in _RESOLVED:
+        class _NoRedir(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        try:
+            urllib.request.build_opener(_NoRedir).open(urllib.request.Request(u, method="HEAD"), timeout=15)
+            _RESOLVED[u] = u
+        except urllib.error.HTTPError as e:
+            _RESOLVED[u] = e.headers.get("Location") or u
+        except Exception:
+            _RESOLVED[u] = u
+    return _RESOLVED[u]
+
+
+def _red(s):
+    return EMAIL.sub("[email]", s)
+
+
+# Agent turns: the model often keeps going after its one action, inventing <TOOL_RESULTS> and further
+# turns (one PAGE job spent ~4 min per turn writing 50k+ chars of fake transcript). Read the stream as it
+# arrives and hang up once ONE WHOLE JSON object is complete and more text follows it.
+# (The first version hung up on marker words like "<ERROR>" anywhere, which cut answers that merely
+# mentioned them inside a JSON string: 3 wasted turns in the planning job of 7 Dec.)
+def _first_json_end(s):
+    """Index just past the first complete JSON object in s, or -1 if none is complete yet."""
+    i = s.find("{")
+    if i < 0:
+        return -1
+    try:
+        return i + json.JSONDecoder().raw_decode(s[i:])[1]
+    except ValueError:
+        return -1
+
+
+def _chunk_text(ch):
+    out = []
+    for rep in ch.get("answer", {}).get("replies", []):
+        c = rep.get("groundedContent", {}).get("content", {})
+        if c.get("text") and not c.get("thought"):
+            out.append(c["text"])
+    return "".join(out)
+
+
+def _read_stream(r):
+    """Parse the streamed JSON array object by object; stop once the answer holds one whole JSON
+    object followed by more text (the model inventing the next turn)."""
+    import codecs
+    dec, buf, chunks, seen = json.JSONDecoder(), "", [], ""
+    utf8 = codecs.getincrementaldecoder("utf-8")("replace")   # a character can be split across two reads
+    while True:
+        data = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+        if not data:
+            break
+        buf += utf8.decode(data)
+        while True:
+            b = buf.lstrip(" \r\n\t[,]")
+            if not b:
+                buf = ""
+                break
+            try:
+                obj, end = dec.raw_decode(b)
+            except ValueError:
+                buf = b
+                break
+            buf = b[end:]
+            chunks.append(obj)
+            new = _chunk_text(obj)
+            seen += new
+            if "}" in seen and seen.lstrip()[:1] in ("{", "`"):
+                end = _first_json_end(seen)
+                if end > 0 and seen[end:].strip(" \r\n\t`"):
+                    chunks.append({"_cut": True})
+                    return chunks
+    return chunks
+
+
+def _assist_raw(query, model, web=False, cut=False):
+    if not URL:
+        raise RuntimeError(NO_SETTINGS)
+    body = {"query": {"text": query}, "generationSpec": {"modelId": ALIASES.get(model, model)},
+            "isSessionLess": True, "assistSkippingMode": "REQUEST_ASSIST",
+            "actionSpec": {"actionDisabled": True},
+            "toolsSpec": {"vertexAiSearchSpec": {"dataStoreSpecs": []}}}
+    if web:
+        body["toolsSpec"]["webGroundingSpec"] = {}
+    for attempt in range(3):
+        req = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
+            "Authorization": "Bearer " + token(), "x-goog-user-project": PROJECT,
+            "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                chunks = _read_stream(r) if cut else json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503) and attempt < 2:
+                _time.sleep(10 * (attempt + 1))
+                continue
+            raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
+    if isinstance(chunks, dict):
+        chunks = [chunks]
+    text, state, memory, sources, segs = [], None, False, [], []
+    for ch in chunks:
+        if ch.get("_cut"):
+            state = "CUT"  # we hung up once it started inventing the next turn; the action before is whole
+            continue
+        a = ch.get("answer", {})
+        state = a.get("state", state)
+        for rep in a.get("replies", []):
+            g = rep.get("groundedContent", {})
+            c = g.get("content", {})
+            if c.get("text") and not c.get("thought"):
+                text.append(c["text"])
+            tgm = g.get("textGroundingMetadata", {})
+            refs = tgm.get("references", [])
+            for ref in refs:
+                d = ref.get("documentMetadata") or {}
+                if d.get("uri", "").startswith("memory://"):
+                    memory = True
+                elif (d.get("uri") or d.get("title")) and len(sources) < 12:
+                    s = {"title": d.get("title", ""), "url": d.get("uri", "")}
+                    if s not in sources:
+                        sources.append(s)
+            for sg in tgm.get("segments", []):
+                urls = [(refs[i].get("documentMetadata") or {}).get("uri", "") for i in sg.get("referenceIndices", [])
+                        if isinstance(i, int) and 0 <= i < len(refs)]
+                urls = [u for u in urls if u and not u.startswith("memory://")]
+                if sg.get("text"):
+                    segs.append({"text": sg["text"], "urls": urls})
+    if web:
+        return "".join(text).strip(), state, memory, sources, segs
+    out = "".join(text).strip()
+    if state == "CUT":  # keep the first whole JSON object, drop the invented continuation
+        end = _first_json_end(out)
+        out = out[:end].strip() if end > 0 else out
+    # no grounding was asked for: any attached reference means the server may have deleted "[n]" text
+    return out, state, memory or bool(sources)
+

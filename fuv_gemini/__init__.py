@@ -1,0 +1,34 @@
+"""fuv-gemini: talk to FUV's Gemini Enterprise app from the terminal or as an MCP tool.
+
+Uses your FUV Microsoft sign-in through gcloud (workforce identity), so it runs on
+your own Gemini Enterprise licence. Sign in once with:
+  gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
+
+Terminal:  fuv-gemini "question"            new chat
+           fuv-gemini -c "follow-up"         continue the last chat
+           fuv-gemini --web "question"       also search the web
+           fuv-gemini -m neon "question"      pick a model (default carbon)
+           fuv-gemini --models                list the models FUV has switched on
+Batch:     fuv-gemini batch JOBS.jsonl [--parallel 2] [--out DIR]   (one {"id","task","dir"} per line)
+Research:  fuv-gemini agent --web --dir DIR "task"   (adds a web_search tool; sources listed)
+Write:     fuv-gemini agent --write --dir DIR "task"   (edits a throwaway copy; prints snapshot + diff)
+Clean:     fuv-gemini clean [SNAPSHOT_ID|--all]
+Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 25] "task"   (read-only)
+MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
+"""
+from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, mcp, cli
+from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
+from .auth import login_warning, token
+from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _red, _resolve, ask, list_models
+from .rules import AGENT_RULES, CHECK_RULES, MULTI_RULES, NOTES_RULES, WEB_RULES, WRITE_RULES
+from .notes import _notes_path, notes_add, notes_block, notes_lines, notes_list, notes_names, notes_read, notes_remove, notes_write
+from .tools import _Tools
+from .snapshot import _git, snap_clean, snap_diff, snapshot
+from .parse import _parse
+from .checks import SANDBOX_MSG, _Checker, _SANDBOX, _inside, _page_diff, _page_facts, _sandbox_ok, check_specs
+from .context import Workspace, _shrink_act, build, ledger_line
+from .jobspec import FIELDS, job_spec, touch_refused
+from .loop import _pad_text, _pad_update, _preload_args, agent
+from .batch import batch
+from .mcp import AGENT_TOOL, NOTES_TOOL, RESULT_TOOL, TOOL, _JOBS, _SLOTS, _job_file, job_status, mcp, notes_call, start_job
+from .cli import main

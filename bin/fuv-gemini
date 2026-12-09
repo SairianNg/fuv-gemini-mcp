@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""fuv-gemini launcher: runs the fuv_gemini package (this repo when run from it, else the installed copy)."""
+import os, sys
+here = os.path.dirname(os.path.realpath(__file__))
+for lib in (os.path.join(here, ".."), os.path.expanduser("~/.local/share/fuv-gemini/lib")):
+    if os.path.isfile(os.path.join(lib, "fuv_gemini", "__init__.py")):
+        sys.path.insert(0, os.path.abspath(lib))
+        break
+from fuv_gemini.cli import main
+main()

@@ -1,0 +1,74 @@
+# fuv-gemini v1: what it does and its limits
+
+This is the whole surface. Anything not listed here is not allowed.
+
+## Rule zero: one person, one seat
+
+Each user runs the MCP on their own computer, signed in with **their own** FUV Gemini Enterprise
+licence (`gcloud auth login` through FUV's workforce sign-in). Never a shared seat, a shared token,
+a server that runs jobs for others, or extra accounts to get more quota. Reason: the licence is
+per person, and Gemini's Outlook grounding reads the signed-in person's mail.
+
+Open (admin decision, not ours): who can get a licence, and the access each user needs on the Gemini
+Enterprise project (calls are billed to it through `x-goog-user-project`). Until that is answered,
+"community" means people who already have a seat.
+
+## MCP tools (v1, the whole surface)
+
+| Tool | What it does | Inputs |
+|---|---|---|
+| `ask_fuv_gemini` | One question to Gemini; can continue a session | `question`, `session`?, `web`?, `model`? |
+| `gemini_agent` | Starts a background job, returns a job id at once | `task`, `dir`, `write`?, `web`?, `model`?, `max_turns`?, `notes`?, `preload`?, `pack`?, `checks`? |
+| `gemini_agent_result` | Job status: queued / running (last step) / done (answer, diff, checks) | `job` |
+| `gemini_notes` | Short checked facts shown to Gemini in later jobs | `action` list/read/add/remove, `name`, `text`, `number` |
+
+## What Gemini can do inside a job (the only "commands")
+
+| Command | When | Limit |
+|---|---|---|
+| `list_dir`, `read_file`, `grep` | always | inside `dir` only; `.git`, `node_modules`, `.env`, keys, databases hidden; 150 lines per read, 40 grep matches, 12,000 chars per result; up to 4 reads per step |
+| `web_search` | `web=true` jobs | answers come with the URLs Google matched; the caller checks them |
+| `write_file`, `append_file`, `edit_file` | `write=true` jobs | **only in a throwaway git copy**, never the real files; 250 lines per call; edit needs a read first; result is a diff the caller must review |
+| `check` | `write=true` jobs given `checks` | runs only the checks **the caller** wrote; Gemini picks none; max 4 calls + 1 automatic at the end |
+
+Gemini cannot run code, a shell, or any command of its own. It cannot open web pages itself or touch
+anything outside the job's folder or copy.
+
+### Checks (caller-defined)
+- **page**: `{"name","page","root","widths","actions","baseline_page"?}`. A browser opens the page
+  from a local server holding only the copy's `root`; all network is blocked. It reports only **new**
+  problems against before the edits (or against `baseline_page`): JS/console errors, sideways scroll,
+  cut-off text, controls that now wrap, text under 3:1 contrast or .58 alpha, controls gone.
+  Static files only: no API data, no signed-in view.
+  Optional `"probe"` (since 7 Dec): a behaviour test **the caller** writes, the body of an async JS
+  function (≤ 2,000 chars) run in the page after the actions, returning `{ok: bool, ...numbers}`.
+  Gemini sees its source and result but can't change it. A failed probe is always a problem (not
+  compared with before); a passing one shows its numbers. 10 s limit; not run on the baseline.
+- **command** (e.g. `npm test`): needs the bubblewrap sandbox (no network, home hidden, throwaway
+  folder). It is **refused on this machine** because AppArmor blocks it until an admin adds a profile.
+
+## Limits (by design, keep them)
+
+| Limit | Value | Why |
+|---|---|---|
+| Jobs at once | 2 per person (more wait in a queue) | seat fair use |
+| Step time | 10–70 s per step; jobs usually 3–15 min | each step resends the whole job |
+| Turns | 30 by default; read jobs stop at 15 min, write jobs at 30 min | |
+| Stuck stop | same call 3× with no edit between, or 4 failed steps in a row | stop wasted turns |
+| Reply size | 3,000 chars for reads and final; write steps uncapped, 250 lines per write call | small steps |
+| Open files (WORKSPACE) | 1,000,000 chars; least recently used view closes beyond it | 8 Dec 2026 test: a 1.5M-char prompt (69 files) answered 5/5 recall questions in 51 s; Google's cap is 800,000 tokens per chat. Was 70,000, which made jobs re-read files |
+| `pack` | files or folders opened whole before turn 1; must fit in 90% of WORKSPACE; folder files over 200K chars skipped | no turns spent reading |
+| Reply parsing | strict JSON, then raw newlines in strings and unknown `\x` escapes are accepted | 5 of 6 big "broken" writes (8 Dec) were whole replies with these slips |
+| Transcript | old write payloads dropped after 2 turns; oldest reads dropped past 40,000 chars | speed and focus |
+| Notes | up to 3 names + `general`; 6,000 chars per file | resent every step |
+| Preload | up to 4 files | |
+| `web` + `write` | never in one job | web text must not steer edits |
+| Gemini "memory" settings | off | they corrupt answers |
+| Sign-in | warns after 10 h | |
+| Trust | Gemini's claims and diffs are checked by the caller before use | it misreports itself |
+
+## Later: the nicer package
+- Installable (`uv tool install` / pip) with one command per client (`claude mcp add`, Codex config).
+- A config file instead of hard-coded project/engine/model names; per-user notes and job folders.
+- `fuv-gemini doctor`: checks sign-in, seat, Node + Playwright for page checks, sandbox for commands.
+- This spec as the README, plus a versioned tool list (v1 = the tables above).
