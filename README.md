@@ -120,10 +120,14 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
       "name": "FUV Gemini",
       "options": { "baseURL": "http://127.0.0.1:8799/v1" },
       "models": {
-        "neon": { "name": "Neon", "limit": { "context": 200000, "output": 32000 } },
-        "carbon": { "name": "Carbon", "limit": { "context": 200000, "output": 32000 } },
-        "argon": { "name": "Argon", "limit": { "context": 200000, "output": 32000 } },
-        "hydrogen": { "name": "Hydrogen", "limit": { "context": 200000, "output": 32000 } }
+        "neon": { "name": "Neon", "limit": { "context": 200000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
+        "carbon": { "name": "Carbon", "limit": { "context": 200000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
+        "argon": { "name": "Argon", "limit": { "context": 200000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
+        "hydrogen": { "name": "Hydrogen", "limit": { "context": 200000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } }
       }
     }
   }
@@ -136,7 +140,14 @@ Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and
   not the throwaway copy that `fuv-gemini agent --write` uses.
 - Each step is one question to Gemini and takes roughly 10 to 80 seconds. The answer arrives all at once.
 - What OpenCode reads (your files, command output) is sent to FUV's Gemini.
-- Text only: pictures are left out, and so is OpenCode's skills list.
+- **Pictures:** Another Gemini call looks at a small blurry copy (about a minute per new picture) and
+  reports the layout, main colours and rough visual issues, while your computer reads the exact text.
+  The picture is also saved so the model can measure it with code. Small details and fine text in the
+  look are blurry; trust the read text for words. Set `FUV_GEMINI_LOOK=0` to turn the look off.
+  Windows and macOS have the text reader and shrinker built in; on Linux install `tesseract` (and
+  `ffmpeg` or ImageMagick for non-PNG pictures). Tested on Windows only so far. Saved copies and looks
+  are deleted after a day, the next time the server starts.
+- OpenCode's skills list is left out.
 - The server answers programs on your own computer only. It uses your FUV licence.
 
 ## Using it

@@ -81,6 +81,20 @@ class _Lock:
             self.fh.close()
 
 
+def _run_login(env):
+    """Run the sign-in; when nobody finishes it in time, stop all of it. On Windows gcloud is a .cmd that
+    starts Python, and stopping only the .cmd left that Python waiting in memory for days."""
+    p = subprocess.Popen(LOGIN_CMD, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, env=env)
+    try:
+        return p.wait(timeout=LOGIN_WAIT)
+    except BaseException:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        p.kill()
+        p.wait()
+        raise
+
+
 def auto_login(why):
     """Run the official gcloud sign-in: it opens the browser, and the FUV Microsoft sign-in goes through
     when the browser is already signed in. No clicking or scraping by us. One at a time (lock file);
@@ -109,12 +123,11 @@ def auto_login(why):
                 if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
                     sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; sign in by hand\n")
                     return False
-            r = subprocess.run(LOGIN_CMD, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr,
-                               timeout=LOGIN_WAIT, env=env)
+            code = _run_login(env)
         except (subprocess.TimeoutExpired, OSError) as e:
             sys.stderr.write("fuv-gemini: sign-in did not finish: %s\n" % e)
             return False
-        if r.returncode == 0:
+        if code == 0:
             clear_token()
             return True
         return False

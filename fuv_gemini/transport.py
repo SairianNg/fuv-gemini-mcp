@@ -5,6 +5,7 @@ import shutil as _shutil
 from pathlib import Path as _Path
 from .config import ALIASES, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
 from . import auth as _auth
+from .parse import _DEC
 
 
 def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
@@ -117,12 +118,14 @@ def _red(s):
 # (The first version hung up on marker words like "<ERROR>" anywhere, which cut answers that merely
 # mentioned them inside a JSON string: 3 wasted turns in the planning job of 7 Dec.)
 def _first_json_end(s):
-    """Index just past the first complete JSON object in s, or -1 if none is complete yet."""
+    """Index just past the first complete JSON object in s, or -1 if none is complete yet. It accepts the same
+    slips as _parse: raw newlines, and a backslash JSON doesn't know (blanked out here, so the index stays right)."""
     i = s.find("{")
     if i < 0:
         return -1
+    blanked = _re.sub(r"\\(.)", lambda m: m.group(0) if m.group(1) in '"\\/bfnrtu' else "  ", s[i:], flags=_re.S)
     try:
-        return i + json.JSONDecoder().raw_decode(s[i:])[1]
+        return i + _DEC.raw_decode(blanked)[1]
     except ValueError:
         return -1
 
@@ -169,7 +172,7 @@ def _read_stream(r):
     return chunks
 
 
-def _assist_raw(query, model, web=False, cut=False):
+def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
     if not URL:
         raise RuntimeError(NO_SETTINGS)
     body = {"query": {"text": query}, "generationSpec": {"modelId": ALIASES.get(model, model)},
@@ -180,18 +183,41 @@ def _assist_raw(query, model, web=False, cut=False):
         body["toolsSpec"]["webGroundingSpec"] = {}
     payload = json.dumps(body).encode()
     reader = _read_stream if cut else json.load
-    for attempt in range(3):
+    for attempt in range(tries):
         try:
-            chunks = _urlopen_auth(URL, 300, reader, data=payload, method="POST",
+            chunks = _urlopen_auth(URL, timeout, reader, data=payload, method="POST",
                                    headers={"Content-Type": "application/json"})
             break
         except urllib.error.HTTPError as e:
-            if e.code in (429, 500, 502, 503) and attempt < 2:
+            if e.code in (429, 500, 502, 503) and attempt < tries - 1:
                 _time.sleep(10 * (attempt + 1))
                 continue
             raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
-    if isinstance(chunks, dict):
-        chunks = [chunks]
+    return [chunks] if isinstance(chunks, dict) else chunks
+
+
+def look(prompt):
+    """One sessionless neon request (<= 150s) to paint and describe a shrunk picture; returns text or None."""
+    chunks = _assist_chunks(prompt, "neon", timeout=150, tries=1)
+    text, painted, skipped = [], False, False
+    for ch in chunks:
+        a = ch.get("answer", {})
+        if a.get("assistSkippedReasons"):
+            skipped = True
+        for rep in a.get("replies", []):
+            c = rep.get("groundedContent", {}).get("content", {})
+            if c.get("file"):
+                painted = True
+            if c.get("text") and not c.get("thought"):
+                text.append(c["text"])
+    out = "".join(text).strip()
+    if skipped or not painted or not out:
+        return None
+    return out
+
+
+def _assist_raw(query, model, web=False, cut=False):
+    chunks = _assist_chunks(query, model, web=web, cut=cut, timeout=300, tries=3)
     text, state, memory, sources, segs = [], None, False, [], []
     for ch in chunks:
         if ch.get("_cut"):

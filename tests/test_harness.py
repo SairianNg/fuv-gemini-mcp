@@ -40,6 +40,9 @@ s = '{"final": "I saw <ERROR> and <YOU> and <TOOL_RESULT in the code"}'
 ok(fg._first_json_end(s) == len(s), "prose with markers is not cut")
 ok(fg._first_json_end('{"tool":"x","args":{"a":"}"}}\n<TOOL_RESULT>{...') == len('{"tool":"x","args":{"a":"}"}}'), "cut after first complete object")
 ok(fg._first_json_end('{"tool":"x", "args": {') == -1, "incomplete object -> -1")
+for _j in ('{"final": "a\nb"}', r'{"final": "/\d+\.\w/"}', r'{"final": "a \\"}'):   # raw newline, regex escapes, a real backslash
+    ok(fg._first_json_end(_j + "\n<TOOL_RESULT>{}") == len(_j), "cut right after %r" % _j)
+    ok(fg._first_json_end(_j[:-1]) == -1, "not cut while unfinished %r" % _j[:-1])
 
 # test repo
 R = tempfile.mkdtemp(dir=os.environ.get("S") or None); os.makedirs(R + "/site/public/x")
@@ -460,6 +463,29 @@ try:
     ok(_ask_with({"state": "FAILED"}) == "(no answer, state FAILED)", "no answer without a reason: message unchanged")
 finally:
     _T._urlopen_auth, _T.URL = _old_ask
+
+# 24c. Ctrl+C or an error in the middle of a job still closes the log and cleans up the checks
+_L = sys.modules["fuv_gemini.loop"]
+_old_left = (_L.transport._assist_raw, _L._Checker.cleanup)
+_tidied, _logs = [], []
+def _stop_with(e):
+    def f(*a, **k):
+        _f = sys._getframe(1)
+        _logs.append(_f.f_locals["log"])
+        raise e
+    return f
+try:
+    _L._Checker.cleanup = lambda self: _tidied.append(self)
+    for _e in (KeyboardInterrupt(), RuntimeError("no network")):
+        _L.transport._assist_raw = _stop_with(_e)
+        _got = None
+        try:
+            fg.agent("test task", R, write=True, checks=CH, spec={"goal": "test goal", "done_when": "the page check passes"})
+        except BaseException as x:
+            _got = x
+        ok(_got is _e and _logs[-1].closed and len(_tidied) == len(_logs), "%s: passed on, log closed, checks cleaned" % type(_e).__name__)
+finally:
+    _L.transport._assist_raw, _L._Checker.cleanup = _old_left
 
 # 25. test suite writes logs and snapshots only to temp cache, never the real runs.jsonl
 ok(_real_fakes() == _REAL_FAKES_BEFORE, "real runs.jsonl untouched by test suite")

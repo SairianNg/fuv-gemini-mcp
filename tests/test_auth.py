@@ -165,9 +165,10 @@ ok(auth.token() == "before-login", "initial token fetched before auto_login")
 os.environ["FUV_GEMINI_AUTO_LOGIN"] = "1"
 old_desktop = auth._desktop_env
 auth._desktop_env = lambda: {"DISPLAY": ":0"}
+real_login, auth._run_login = auth._run_login, lambda env: 0
 with contextlib.redirect_stderr(io.StringIO()):
     logged_in = auth.auto_login("test renew")
-auth._desktop_env = old_desktop
+auth._desktop_env, auth._run_login = old_desktop, real_login
 ok(logged_in is True, "auto_login succeeds with fake gcloud")
 ok(auth.token() == "after-login", "auto_login success invalidates cached token")
 

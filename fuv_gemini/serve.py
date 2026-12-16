@@ -5,7 +5,7 @@ reply back into text or tool calls. OpenCode runs the tools itself, with its own
 Only this computer can connect, and web pages are refused: the server spends your FUV licence."""
 import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import transport
+from . import pictures, transport
 from .auth import prefetch_token
 from .parse import _parse
 
@@ -33,15 +33,35 @@ class BadRequest(Exception):
     pass
 
 
-def _text(content):
-    """Message content is a string, or a list of parts. Pictures can't be sent on."""
+def _text(content, attachments=True):
+    """Message content is a string, or a list of parts. Pictures and files become words (pictures.py)."""
     if isinstance(content, str):
         return content
-    out = []
-    for p in content or []:
-        if isinstance(p, dict):
-            out.append(str(p.get("text") or "") if p.get("type") == "text" else "[%s left out: text only]" % p.get("type"))
-    return "\n".join(out)
+    parts = [p for p in (content or []) if isinstance(p, dict)]
+    out, jobs = [None] * len(parts), []
+    for i, p in enumerate(parts):
+        if p.get("type") == "text":
+            out[i] = str(p.get("text") or "")
+        elif not attachments:
+            out[i] = ""
+        elif p.get("type") == "image_url":
+            u = p.get("image_url")
+            jobs.append((i, (u.get("url") if isinstance(u, dict) else u, "")))
+        else:
+            f = p.get("file") if isinstance(p.get("file"), dict) else {}
+            jobs.append((i, (f.get("file_data"), f.get("filename") or "")))
+    if len(jobs) == 1:
+        i, args = jobs[0]
+        out[i] = pictures.describe(*args)
+    elif jobs:
+        def run(idx, args):
+            out[idx] = pictures.describe(*args)
+        ths = [threading.Thread(target=run, args=(i, a), daemon=True) for i, a in jobs]
+        for th in ths:
+            th.start()
+        for th in ths:
+            th.join()
+    return "\n".join(x for x in out if x is not None)
 
 
 def _args(raw):
@@ -113,12 +133,12 @@ def read_reply(text, tools):
 
 def _title(messages):
     """OpenCode asks for a chat title in a separate request: answer it here instead of spending a Gemini call."""
-    users = [_text(m.get("content")) for m in messages if m.get("role") == "user"]
+    users = [_text(m.get("content"), attachments=False) for m in messages if m.get("role") == "user"]
     if len(users) == 2 and users[0].strip().startswith("Generate a title for this conversation"):      # OpenCode 1
         first = users[1]
     else:                                                                                               # OpenCode 2
         m = re.match(r"Here is the first message of the conversation:\s*<message>(.*)</message>", users[0], re.S) if len(users) == 1 else None
-        if not m or not _text(messages[0].get("content")).startswith("You name conversations"):
+        if not m or not _text(messages[0].get("content"), attachments=False).startswith("You name conversations"):
             return None
         first = m.group(1)
     words = " ".join(first.strip().strip('"').split())
@@ -157,6 +177,7 @@ def answer(body):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    _body_read = False     # one request per connection, so this never needs resetting
 
     def log_message(self, *a):
         pass
@@ -171,8 +192,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
         self.close_connection = True
 
-    def _error(self, code, msg):
-        self._json(code, {"error": {"message": msg, "type": "fuv_gemini_error"}})
+    def _drain(self):
+        """Read what is left of a request we refuse: closing with it unread makes Windows drop our error message too."""
+        try:
+            left = min(int(self.headers.get("Content-Length") or 0), 1_000_000) if self.command == "POST" and not self._body_read else 0
+            self.connection.settimeout(2)
+            while left > 0:
+                got = len(self.rfile.read1(min(left, 65536)))
+                left = left - got if got else 0
+        except (OSError, ValueError):
+            pass
+
+    def _error(self, code, msg, kind=None):
+        self._drain()
+        self._json(code, {"error": {"message": msg, "type": "fuv_gemini_error", "code": kind}})
 
     def _allowed(self):
         """Programs on this computer only. A web page sends Origin, or a Host that is not ours."""
@@ -199,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < size <= MAX_BODY:
             raise BadRequest("the request is empty or too big")
         try:
+            self._body_read = True
             body = json.loads(self.rfile.read(size))
         except ValueError:
             raise BadRequest("the request is not valid JSON")
@@ -224,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
                 box["ok"] = answer(body)
             except Exception as e:
                 box["err"] = " ".join(str(e).split()) or type(e).__name__
+                if "PROMPT_TOO_LARGE" in box["err"]:      # these words make OpenCode shorten the chat and go on
+                    box["err"], box["code"] = "prompt is too long for this model", "context_length_exceeded"
         th = threading.Thread(target=work, daemon=True)
         th.start()
         try:
@@ -245,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
     def _whole(self, body, th, box):
         th.join()
         if "err" in box:
-            return self._error(502, box["err"])
+            return self._error(400 if "code" in box else 502, box["err"], box.get("code"))
         msg, calls = {"role": "assistant", "content": box["ok"][0]}, self._calls(box["ok"])
         if calls:
             msg["tool_calls"] = calls
@@ -274,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
             if th.is_alive():
                 send(": waiting for Gemini")
         if "err" in box:
-            send("data: " + json.dumps({"error": {"message": box["err"], "type": "fuv_gemini_error"}}))
+            send("data: " + json.dumps({"error": {"message": box["err"], "type": "fuv_gemini_error", "code": box.get("code")}}))
             return send("data: [DONE]")
         calls = self._calls(box["ok"])
         chunk({"tool_calls": calls} if calls else {"content": box["ok"][0]})
@@ -297,6 +333,7 @@ def serve(port=PORT):
     except OSError:
         raise RuntimeError("port %d is already in use (is another fuv-gemini serve running?). Try: fuv-gemini serve --port %d" % (port, port + 1))
     prefetch_token()
+    pictures.clean()
     print("fuv-gemini serve: http://127.0.0.1:%d/v1  models: %s\nLeave this window open. Ctrl+C stops it."
           % (srv.server_address[1], ", ".join(MODELS)), flush=True)
     try:

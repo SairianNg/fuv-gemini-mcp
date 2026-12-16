@@ -1,5 +1,5 @@
 """The agent loop: one Gemini query per step, guards (stuck, spinning, checks), final answer."""
-import json, os, subprocess, sys, urllib.error, urllib.request
+import functools, json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -213,8 +213,22 @@ def _mark_changes(ws, tools, calls, outs, turn):
         o["changed"] = "lines %d-%d (marked N*| in WORKSPACE)" % (s, e)
 
 
+def _tidy(job):
+    """Close the log and delete the checks' spare copy however the job ends: an answer, an error or Ctrl+C."""
+    @functools.wraps(job)
+    def run(*a, **k):
+        left = []
+        try:
+            return job(*a, _left=left, **k)
+        finally:
+            for close in left:
+                close()
+    return run
+
+
+@_tidy
 def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, progress=None, write=False, web=False,
-          multi=False, notes=None, checks=None, preload=None, brief=None, spec=None, pack=None, run_cmd=None):
+          multi=False, notes=None, checks=None, preload=None, brief=None, spec=None, pack=None, run_cmd=None, _left=None):
     model = ALIASES.get(model, model) if model else AGENT_MODEL
     if web and write:
         raise ValueError("web and write can't be in one job (web text could steer edits, and web citations "
@@ -250,6 +264,7 @@ def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, p
     tools.dont_touch = js["dont_touch"]
     if specs:
         tools.checker = _Checker(specs, snap, top)
+        _left.append(tools.checker.cleanup)
     mode = "write" if write else "web" if web else "read"
     rules = AGENT_RULES.replace("{opening}", OPENINGS[mode]) + (WEB_RULES if web else "") + (WRITE_RULES if write else "") + (MULTI_RULES if multi else "")
     if specs:
@@ -280,6 +295,7 @@ def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, p
         say_pack = None
     logp = os.path.join(RUNS, rid + ".jsonl")
     log = open(logp, "w", encoding="utf-8")
+    _left.append(log.close)
     say = progress or (lambda s: None)
     if say_pack:
         say(say_pack)

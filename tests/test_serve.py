@@ -15,6 +15,7 @@ def fake(q, model, web=False, cut=False):
     if callable(r):
         r = r()
     return r, "SUCCEEDED", False
+os.environ["FUV_GEMINI_LOOK"] = "0"
 S.transport._assist_raw = fake
 srv = S.Server(("127.0.0.1", 0), S.Handler)
 PORT = srv.server_address[1]
@@ -58,10 +59,15 @@ for bad, why in [('{"tools": [{"tool": "write", "args": {"content": "x" y"}}]}',
 st, r = ask("", "", ""); ok(st == 502 and "3 tries" in r["error"]["message"], "gives up after 3 tries with a clear error")
 st, r = ask(RuntimeError("HTTP 429: slow down")); ok(st == 502 and "429" in r["error"]["message"], "Gemini's error is passed on")
 
+big = RuntimeError('HTTP 400: "reason": "PROMPT_TOO_LARGE", "domain": "d')
+st, r = ask(big); ok(st == 400 and r["error"]["code"] == "context_length_exceeded" and "prompt is too long" in r["error"]["message"], "too-long chat: the words OpenCode knows")
+asked.clear(); replies[:] = [big]; raw = call({"model": "neon", "messages": USER, "stream": True})[1]
+ok("prompt is too long" in raw and "context_length_exceeded" in raw, "too-long chat: same while streaming")
+
 hist = USER + [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"filePath": "a"}'}}]},
                {"role": "tool", "tool_call_id": "c1", "content": "file text"}, {"role": "user", "content": [{"type": "text", "text": "part"}, {"type": "image_url"}]}]
 ask('{"final": "x"}', messages=hist); q = asked[0][0]
-ok('<TOOL_RESULT tool="read">\nfile text' in q and '{"tool": "read", "args": {"filePath": "a"}}' in q and "part\n[image_url left out" in q, "history: call, result and parts")
+ok('<TOOL_RESULT tool="read">\nfile text' in q and '{"tool": "read", "args": {"filePath": "a"}}' in q and "part\n[An attachment that can't be passed on" in q, "history: call, result and parts")
 T = [{"role": "system", "content": "t"}, {"role": "user", "content": "Generate a title for this conversation:\n"}, {"role": "user", "content": '"fix  my bug"'}]
 st, r = ask(messages=T, tools=None); ok(r["choices"][0]["message"]["content"] == "fix my bug" and not asked, "title is made here, without Gemini")
 T = [{"role": "system", "content": "You name conversations so the user"}, {"role": "user", "content": "Here is the first message of the conversation:\n\n<message>\nfix my bug\n</message>\n\nReply with only the title."}]
@@ -78,6 +84,43 @@ ok(raw.count(": waiting") >= 2 and raw.rstrip().endswith("data: [DONE]"), "strea
 ok(ev[1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "write" and ev[2]["choices"][0]["finish_reason"] == "tool_calls" and ev[3]["usage"], "stream: tool call, finish, usage")
 replies[:] = [RuntimeError("boom")]
 st, raw = call({"model": "neon", "messages": USER, "tools": TOOLS, "stream": True}); ok('"message": "boom"' in raw, "stream: error is passed on")
+
+import base64, shutil, struct, tempfile, zlib
+from fuv_gemini import pictures as P
+real_dir, tmp, reads = P._dir, tempfile.mkdtemp(), []
+P._dir = lambda: tmp
+real_ocr = P._ocr
+P._ocr = lambda path: reads.append(path) or "ERROR 42"
+png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 3, 2) + b"\x08\x02\0\0\0"
+url = "data:image/png;base64," + base64.b64encode(png).decode()
+PIC = [{"role": "user", "content": [{"type": "text", "text": "why?"}, {"type": "image_url", "image_url": {"url": url}}]}]
+ask('{"final": "x"}', messages=PIC); ask('{"final": "x"}', messages=PIC); q = asked[0][0]
+saved = os.listdir(tmp)
+ok("3x2 picture" in q and "ERROR 42" in q and "cannot see it" in q and "base64" not in q, "picture: the model gets its text and path, and is told it can't see it")
+ok(len(saved) == 1 and len(reads) == 1 and open(os.path.join(tmp, saved[0]), "rb").read() == png, "picture: saved once, read once, same bytes")
+P._OCR.clear(); P._ocr = lambda path: None
+ok("PICTURE_TEXT" not in P.describe(url) and "cannot see it" in P.describe(url), "picture: still works when no text reader is there")
+ask('{"final": "x"}', messages=[{"role": "user", "content": [{"type": "file", "file": {"filename": "r.pdf", "file_data": "data:application/pdf;base64,JVBERg=="}}]}])
+ok('"r.pdf"' in asked[0][0] and ".pdf" in asked[0][0], "attached PDF is saved with its name")
+ok("can't be passed on" in P.describe("https://x/y.png"), "a web link to a picture is not fetched")
+real_platform, real_run, real_which = P.sys.platform, P.subprocess.run, P.shutil.which
+ran = []
+def fake_run(cmd, **kw):
+    ran.append(cmd[0])
+    class R: returncode, stdout = (1, b"") if cmd[0] == "osascript" else (0, "chữ\n".encode())
+    return R
+try:
+    P.subprocess.run = fake_run
+    P.sys.platform, P.shutil.which = "linux", lambda n: "/usr/bin/" + n
+    ok(real_ocr("a.png") == "chữ" and ran == ["tesseract"], "Linux: tesseract reads the text")
+    ran.clear(); P.sys.platform = "darwin"
+    ok(real_ocr("a.png") == "chữ" and ran == ["osascript", "tesseract"], "Mac: its own reader first, tesseract if that fails")
+    ran.clear(); P.shutil.which = lambda n: None; P.sys.platform = "linux"
+    ok(real_ocr("a.png") is None and not ran, "Linux without tesseract: no reader, no crash")
+finally:
+    P.sys.platform, P.subprocess.run, P.shutil.which = real_platform, real_run, real_which
+os.utime(os.path.join(tmp, saved[0]), (1, 1)); P.clean(); ok(saved[0] not in os.listdir(tmp), "old attachments are deleted")
+shutil.rmtree(tmp); P._dir = real_dir
 
 asked.clear()
 B = {"model": "neon", "messages": USER}
