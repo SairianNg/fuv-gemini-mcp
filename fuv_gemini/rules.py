@@ -24,15 +24,21 @@ They apply in order; each gets its own result (ok + changed lines, or the error)
 not stop the others. Each write_file/append_file call is still max %d lines.
 Next reply: the lines your edits changed show as N*| in WORKSPACE. Check them first against the task
 and the text you started from: fix what is wrong, finish what is thin, then go on. Do not touch files the task
-does not need. You cannot run code or tests: WORKSPACE shows each file as it is now.
+does not need. You cannot run arbitrary code; if this job lists CHECKS below, use them. WORKSPACE shows each file as it is now.
 The final must list each file you changed and what is untested.""" % (MAX_WRITE_LINES, MAX_WRITE_LINES, MAX_WRITE_LINES)
 CHECK_RULES = """
 CHECKS: this job has fixed checks the harness runs for you on your copy (you cannot choose commands):
 %s
   {"tool": "check", "args": {"name": "NAME"}}   (or no name = all; max %d calls; output shows only NEW
   problems compared with the files before your changes). Run a check after your changes, before final.
-  When you give final, the checks run again; if they still find new problems you get one chance to fix
-  them or to explain in the final why they are fine."""
+  When you give final, the checks run again; if they still fail you get the error back and can fix it,
+  up to %d tries in total.
+  You cannot see pages. For pages with a big canvas the report has a "picture" line measured from a
+  screenshot: edge width (1-3 px crisp, 10+ px blurry), how much is empty, movement, colours, and a
+  coarse map. Before final, compare them with what the task wants it to look like and fix what is
+  clearly off (blurry, half empty, not moving). They vary a little between runs and never fail a check:
+  do not chase small differences.
+"""
 OPENINGS = {
     "read": "You are a careful code agent working in a project folder. This job is read-only: you read and answer.",
     "web": "You are a careful research agent. This job is read-only: you read files, search the web and answer.",

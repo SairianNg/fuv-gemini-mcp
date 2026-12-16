@@ -1,7 +1,36 @@
-import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile
+import atexit, importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, urllib.error
 sys.path.insert(0, os.path.expanduser(os.environ.get("FG_LIB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
 import fuv_gemini as fg
 fg.config.CHECK_PAGE = os.environ.get("FG_CHECK_PAGE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "check-page.js")
+
+_REAL_RUNS = fg.config.RUNS
+_REAL_RUNS_SUMMARY = fg.config.RUNS_SUMMARY
+_REAL_SNAPS = fg.config.SNAPS
+def _real_fakes():   # counts only this suite's own lines: a real job may finish while the tests run
+    try:
+        with open(_REAL_RUNS_SUMMARY, encoding="utf-8") as f:
+            return sum('"task": "test task"' in x for x in f)
+    except OSError:
+        return 0
+_REAL_FAKES_BEFORE = _real_fakes()
+_TEST_CACHE = tempfile.mkdtemp(prefix="fuv-gemini-test-")
+def _rm_test_cache():
+    def _onerr(fn, p, _exc):
+        try:
+            os.chmod(p, 0o700); fn(p)
+        except OSError:
+            pass
+    shutil.rmtree(_TEST_CACHE, onerror=_onerr)
+atexit.register(_rm_test_cache)
+_TEST_RUNS = os.path.join(_TEST_CACHE, "runs")
+_TEST_RUNS_SUMMARY = os.path.join(_TEST_CACHE, "runs.jsonl")
+_TEST_SNAPS = os.path.join(_TEST_CACHE, "snap")
+# via sys.modules: fg.snapshot, fg.batch and fg.mcp are functions that hide the modules of the same name
+for _n, _m in list(sys.modules.items()):
+    if _n == "fuv_gemini" or _n.startswith("fuv_gemini."):
+        for _k, _v in (("RUNS", _TEST_RUNS), ("RUNS_SUMMARY", _TEST_RUNS_SUMMARY), ("SNAPS", _TEST_SNAPS)):
+            if hasattr(_m, _k):
+                setattr(_m, _k, _v)
 fails = []
 def ok(c, msg):
     print(("PASS " if c else "FAIL ") + msg); c or fails.append(msg)
@@ -111,7 +140,12 @@ try: fg.check_specs([{"page": "/x/", "actions": [{"eval": "x"}]}]); ok(False, "b
 except ValueError: ok(True, "unknown page action refused")
 ok(fg._shrink_act({"tool": "write_file", "args": "x"}) == {"tool": "write_file", "args": "x"}, "non-dict args don't crash shrinking")
 # two checks on the same page, different widths/actions, each matched to its own baseline
-os.symlink("/etc/hostname", R + "/site/public/x/leak.txt")
+_has_symlink = False
+try:
+    os.symlink("/etc/hostname", R + "/site/public/x/leak.txt")
+    _has_symlink = True
+except OSError:
+    print("SKIP symlink case (no symlink rights)")
 open(R + "/site/public/x/ws.html", "w").write('<!doctype html><body style="background:#fff;color:#fefefe"><p>faint</p><script>try{new WebSocket("ws://example.com/");}catch(e){}fetch("http://example.com/").catch(()=>{});</script></body>')
 subprocess.run("git add -A && git -c user.name=t -c user.email=t@t commit -qm more", shell=True, cwd=R, check=True)
 CH2 = [{"name": "a", "page": "/x/", "widths": [390]}, {"name": "b", "page": "/x/", "widths": [1280], "actions": [{"wait": 100}]}]
@@ -126,10 +160,12 @@ out = subprocess.run([fg.NODE, "-e", """
 const http=require('http');const s=http.createServer((q,r)=>{r.end('x')});s.listen(0,'127.0.0.1',()=>{const port=s.address().port;
 http.get('http://127.0.0.1:'+port+'/x/leak.txt',r=>console.log('n/a'));});setTimeout(()=>process.exit(0),300)"""], capture_output=True, text=True)
 # real symlink test: run check-page on a page that fetches the symlink
-open(R + "/site/public/x/sym.html", "w").write('<!doctype html><body><p id=o>wait</p><script>fetch("/x/leak.txt").then(r=>{document.getElementById("o").textContent="status "+r.status})</script></body>')
-f2 = fg._page_facts(R, [{"name": "s", "page": "/x/sym.html", "root": "site/public", "widths": [390]}])[0]
-ok(any("403" in e for e in f2["errors"]), "symlink to a file outside root is refused (%s)" % f2["errors"])
+if _has_symlink:
+    open(R + "/site/public/x/sym.html", "w").write('<!doctype html><body><p id=o>wait</p><script>fetch("/x/leak.txt").then(r=>{document.getElementById("o").textContent="status "+r.status})</script></body>')
+    f2 = fg._page_facts(R, [{"name": "s", "page": "/x/sym.html", "root": "site/public", "widths": [390]}])[0]
+    ok(any("403" in e for e in f2["errors"]), "symlink to a file outside root is refused (%s)" % f2["errors"])
 # re-reading a file whose view was closed is not "stuck"
+_wb = fg.config.WORKSPACE_BUDGET
 fg.config.WORKSPACE_BUDGET = 10
 res, P = run([{"tool": "read_file", "args": {"path": "site/public/x/index.html"}},
               {"tool": "list_dir", "args": {"path": "."}}, {"tool": "list_dir", "args": {"path": "site"}},
@@ -139,7 +175,7 @@ res, P = run([{"tool": "read_file", "args": {"path": "site/public/x/index.html"}
               {"tool": "read_file", "args": {"path": "site/public/x/index.html"}}, {"final": "f"}], write=False)
 ok(res["result"] == "final", "re-read after its view was closed is not stuck (%s)" % res["result"])
 ok("closed at turn" in P[-1] and "dropped to keep" not in P[-1], "closed view leaves a ledger line, never 'read again if you need it'")
-fg.config.WORKSPACE_BUDGET = 70000
+fg.config.WORKSPACE_BUDGET = _wb
 
 # 10. probe
 for bad, why in [([{"cmd": ["true"], "probe": "return {ok: true};"}], "probe on cmd check refused"),
@@ -163,6 +199,40 @@ res, P = run(touch + [{"final": "done"}, {"final": "done anyway"}],
              checks=[{"name": "p", "page": "/x/", "widths": [390], "probe": "throw new Error('boom');"}])
 ok(not res["checks"]["ok"] and "boom" in res["checks"]["report"],
    "throwing probe fails check with error (%s)" % res["checks"]["report"][:200])
+
+# 10b. picture measurements: blur and empty space show up as numbers, and never fail a check
+def _canvas(draw):
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "index.html"), "w", encoding="utf-8") as f:
+        f.write("<!doctype html><title>t</title><style>body{margin:0}canvas{display:block}</style>"
+                "<canvas width=390 height=800></canvas><script>const x=document.querySelector('canvas').getContext('2d');"
+                "x.fillStyle='#000';x.fillRect(0,0,390,800);x.fillStyle='#fff';" + draw + "</script>")
+    return d
+def _look(draw, **kw):
+    return fg.checks._page_facts(_canvas(draw), [dict({"name": "p", "page": "/index.html", "root": ".", "widths": [390]}, **kw)])[0]
+bars = "for(let i=0;i<390;i+=60)x.fillRect(i,0,30,800);"
+sharp, soft = _look(bars)["look"], _look("x.filter='blur(8px)';" + bars)["look"]
+ok(sharp["edge_px"] <= 2 and soft["edge_px"] >= 10, "blur is measured (%s vs %s px)" % (sharp["edge_px"], soft["edge_px"]))
+corner = _look("x.fillRect(100,100,60,60);")["look"]
+ok(corner["empty"] > 80 and sharp["empty"] < 10, "empty space is measured (%s%% vs %s%%)" % (corner["empty"], sharp["empty"]))
+moving = _look("let n=0;(function f(){n+=3;x.fillStyle='hsl('+n+',90%,50%)';x.fillRect(0,0,390,400);requestAnimationFrame(f)})();")["look"]
+ok(sharp["moved"] == 0 and moving["moved"] > 30, "movement is measured (%s%% vs %s%%)" % (sharp["moved"], moving["moved"]))
+ok("look" not in _look(bars, look=False), "look: false turns it off")
+p_, i_ = fg.checks._page_diff([], [_look("x.filter='blur(8px)';" + bars)])
+ok(not p_ and "edges typically" in i_[0], "measurements are information, not a failure")
+try:
+    fg.check_specs([{"page": "/x/", "look": "yes"}]); ok(False, "bad look refused")
+except ValueError:
+    ok(True, "bad look refused")
+res, P = run(touch + [{"tool": "check", "args": {}}, {"final": "done"}],
+             checks=[{"name": "p", "page": "/x/", "widths": [390], "look": True}])
+ok("picture of the window" in res["checks"]["report"] and any("picture of the window" in q for q in P), "the model is shown the picture line")
+
+# 10c. the stop rule tells different page problems apart, and looks past a passing page check
+from fuv_gemini.loop import _err_sig
+ok(_err_sig("page checks: 1 NEW problem(s):\n- /x/ @390px: js: a") != _err_sig("page checks: 1 NEW problem(s):\n- /x/ @390px: js: b"),
+   "different page problems are different errors")
+ok("TypeError" in _err_sig("page checks: OK, no new problems\nt: FAIL\nTypeError: no"), "command error is seen past a passing page check")
 
 # 11. waste fixes: pinned note, spinning stop
 res, P = run([{"tool": "list_dir", "args": {"path": "."}, "note": "plan: change s.css width"},
@@ -237,13 +307,14 @@ res, P = run([{"tool": "read_file", "args": {"path": "site/public/x/index.html"}
 ok(P[1].count("Hello there") == 1, "a read's text is in WORKSPACE only, not repeated in the step result")
 ok("already open in WORKSPACE" in P[2] and P[2].count("Hello there") == 1, "re-reading an open range adds nothing")
 open(R + "/BRIEF.md", "w").write("the brief: make it 180px\n")
+_wb = fg.config.WORKSPACE_BUDGET
 fg.config.WORKSPACE_BUDGET = 400
 res, P = run([{"tool": "read_file", "args": {"path": "site/public/x/index.html"}},
               {"tool": "read_file", "args": {"path": "site/public/x/s.css"}},
               {"tool": "list_dir", "args": {"path": "."}}, {"final": "f"}], write=False, brief=["BRIEF.md"])
 ok(all("the brief: make it 180px" in q for q in P), "brief file pinned in every prompt, even over budget")
 ok("index.html 1-1: closed at turn" in P[-1], "least recently used view closes first, with a ledger line (%s)" % P[-1][-300:].replace("\n", " | "))
-fg.config.WORKSPACE_BUDGET = 70000
+fg.config.WORKSPACE_BUDGET = _wb
 os.remove(R + "/BRIEF.md")
 q = P[-1]
 ok(q.index("<WORKSPACE") < q.index("<TASK>") < q.index("<YOU>"), "order: rules, WORKSPACE, ledger, notes, TASK, recent steps")
@@ -273,11 +344,130 @@ ok("1*|ONE" in w2 and "4*|FOUR" in w2 and "5*|FIVE" in w2 and "3|three" in w2 an
 ok("check them first" in w2, "WORKSPACE says to check the marked lines")
 ok(after.count('"ok": true') >= 2 and "found 0 times" in after and "lines 4-5" in after,
    "each edit has its own result; the failed one did not stop the others")
-ok("*|" not in ws_of(P[3]), "marks show for one step only")
+ok("*|" in ws_of(P[3]), "marks stay visible one step later")
 ok("ONE" in res.get("diff", "") and "FIVE" in res.get("diff", ""), "both good edits are in the diff")
 res, P = run([{"tools": [{"tool": "list_dir", "args": {"path": "."}}]}, {"final": "f"}], write=False, multi=False)
 ok("is not enabled in this job" in P[1], "read-only job without multi: lists still refused")
 res, P = run([{"tools": [E("one", "1")]}, {"final": "f"}], write=False, multi=True)
 ok("1-4 read-only calls" in P[1], "read-only job: edits in a list refused")
 
+# 21. sandbox bypass refused, _err_sig skips headers
+try:
+    fg.check_specs([{"cmd": ["echo", "hi"], "sandbox": False}])
+    ok(False, "sandbox key in check_specs refused")
+except ValueError as e:
+    ok("sandbox" in str(e), "sandbox key in check_specs refused: " + str(e)[:70])
+try:
+    run([], write=False, run_cmd="echo hi")
+    ok(False, "run_cmd needs write")
+except ValueError:
+    ok(True, "run_cmd needs write")
+s1 = fg.loop._err_sig("run: FAIL\nexit 1\nTraceback...\nNameError: x")
+s2 = fg.loop._err_sig("run: FAIL\nexit 1\nTraceback...\nValueError: y")
+ok(s1 != s2 and "NameError" in s1 and "ValueError" in s2, "_err_sig skips header lines (%r vs %r)" % (s1, s2))
+
+# 22. the agent command: a plain sentence is enough for a write job, and mistakes get one clear line
+import io, contextlib
+from fuv_gemini import cli as _cli
+_old = (_cli.agent, _cli.renew_if_old, sys.argv, sys.stdin)
+got = {}
+def _fake(task, folder, *a, **kw):
+    got.clear(); got.update(kw, task=task)
+    fg.jobspec.job_spec(kw.get("spec"), task, kw.get("write"))
+    return {"result": "final", "model": "m", "turns": 1, "seconds": 1, "answer": "a", "files_read": [], "log": "-", "snapshot": "s", "diffstat": ""}
+def _cmd(*argv):
+    sys.argv = ["fuv-gemini", "agent"] + list(argv); sys.stdin = io.StringIO("")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            _cli.main()
+        return ""
+    except SystemExit as e:
+        return str(e.code)
+_cli.agent, _cli.renew_if_old = _fake, lambda: None
+try:
+    ok(_cmd("--write", "make the title blue") == "" and got["spec"]["goal"] == "make the title blue" and got["spec"]["done_when"], "plain sentence works for a write job")
+    ok(_cmd("--write", "long " * 100) == "" and len(got["spec"]["goal"]) <= 300 and len(got["task"]) > 400, "a long request keeps its full text")
+    ok(_cmd("--write", "--goal", "G", "--done-when", "D", "why") == "" and got["spec"] == {"goal": "G", "done_when": "D"} and got["task"] == "why", "given fields win")
+    ok(_cmd("what is this?") == "" and got["spec"] is None and got["task"] == "what is this?", "read-only question unchanged")
+    for argv, want in ((["--write"], "say what to do"), (["--wriet", "x"], "unknown option --wriet"), (["--dir"], "needs a value"),
+                       (["--dir", "no/such", "x"], "no such folder")):
+        m = _cmd(*argv)
+        ok(want in m and "\n" not in m and "Traceback" not in m, "clear message: " + m[:90])
+finally:
+    _cli.agent, _cli.renew_if_old, sys.argv, sys.stdin = _old
+
+# 23. snapshots: a folder without git gets a clear message, a fresh `git init` is enough, and clean works
+_d = tempfile.mkdtemp()
+with open(os.path.join(_d, "a.txt"), "w") as f:
+    f.write("hi")
+try:
+    fg.loop.agent(None, _d, write=True, spec={"goal": "g", "done_when": "d"}); ok(False, "folder without git refused")
+except ValueError as e:
+    ok("git init" in str(e), "folder without git: clear message")
+subprocess.run(["git", "init", "-q", _d], check=True)
+_s = fg.snapshot(_d, "test-fresh")
+ok((_s / "a.txt").read_text() == "hi", "a fresh git folder without commits works")
+with contextlib.redirect_stdout(io.StringIO()):
+    fg.snap_clean("test-fresh")
+ok(not _s.exists(), "clean removes a snapshot")
+
+# 24. --models error handling: 403 gets a plain one-line message, other HTTP errors show code, FUV_DEBUG=1 raises
+_old_models = (_cli.list_models, sys.argv, os.environ.get("FUV_DEBUG"))
+def _run_models(err, debug=None):
+    def _boom():
+        raise err
+    _cli.list_models = _boom
+    sys.argv = ["fuv-gemini", "--models"]
+    if debug is None:
+        os.environ.pop("FUV_DEBUG", None)
+    else:
+        os.environ["FUV_DEBUG"] = debug
+    try:
+        _cli.main()
+        return ("ok", "")
+    except SystemExit as e:
+        return ("exit", str(e.code))
+    except Exception as e:
+        return ("raise", type(e).__name__)
+try:
+    k403, m403 = _run_models(urllib.error.HTTPError("https://example/m", 403, "Forbidden", {}, None))
+    ok(k403 == "exit" and "\n" not in m403 and "Traceback" not in m403 and "not allowed to list models" in m403 and "questions and chat still work" in m403,
+       "--models 403 -> one plain line, exit 1: " + m403)
+    k500, m500 = _run_models(urllib.error.HTTPError("https://example/m", 500, "Server Error", {}, None))
+    ok(k500 == "exit" and "\n" not in m500 and "Traceback" not in m500 and "500" in m500,
+       "--models 500 -> one line with code, exit 1: " + m500)
+    kdbg, mdbg = _run_models(urllib.error.HTTPError("https://example/m", 403, "Forbidden", {}, None), debug="1")
+    ok(kdbg == "raise" and mdbg == "HTTPError", "--models FUV_DEBUG=1 re-raises HTTPError")
+finally:
+    _cli.list_models, sys.argv = _old_models[0], _old_models[1]
+    if _old_models[2] is None:
+        os.environ.pop("FUV_DEBUG", None)
+    else:
+        os.environ["FUV_DEBUG"] = _old_models[2]
+
+# 24b. a skipped question says why
+_T = sys.modules["fuv_gemini.transport"]
+_old_ask = (_T._urlopen_auth, _T.URL)
+def _ask_with(answer):
+    _T._urlopen_auth = lambda *a, **k: [{"answer": answer}]
+    return _T.ask("say hello")[0]
+try:
+    _T.URL = "https://example/ask"
+    _a = _ask_with({"state": "SKIPPED", "assistSkippedReasons": ["NON_ASSIST_SEEKING_QUERY_IGNORED"]})
+    ok("looked like a greeting" in _a and "SKIPPED" not in _a, "skipped greeting -> plain message")
+    _a = _ask_with({"state": "SKIPPED", "assistSkippedReasons": ["OTHER_REASON"]})
+    ok(_a == "(no answer, state SKIPPED: OTHER_REASON)", "other skip reasons are named, not called a greeting")
+    ok(_ask_with({"state": "FAILED"}) == "(no answer, state FAILED)", "no answer without a reason: message unchanged")
+finally:
+    _T._urlopen_auth, _T.URL = _old_ask
+
+# 25. test suite writes logs and snapshots only to temp cache, never the real runs.jsonl
+ok(_real_fakes() == _REAL_FAKES_BEFORE, "real runs.jsonl untouched by test suite")
+ok(os.listdir(_TEST_SNAPS) and all(getattr(m, "SNAPS", None) != _REAL_SNAPS for n, m in list(sys.modules.items())
+   if n.startswith("fuv_gemini")), "snapshots go to the temp cache, not the real one")
+ok(os.path.isfile(_TEST_RUNS_SUMMARY) and os.path.getsize(_TEST_RUNS_SUMMARY) > 0, "test runs logged to temp runs.jsonl")
+ok(os.path.abspath(res["log"]).startswith(os.path.abspath(_TEST_RUNS)), "job log written inside temp cache")
+
 print("\n%d FAILED" % len(fails) if fails else "\nALL PASS")
+if fails:
+    sys.exit(1)

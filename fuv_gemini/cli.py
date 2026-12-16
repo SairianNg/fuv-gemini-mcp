@@ -3,13 +3,16 @@ import json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import STATE
+from .config import STATE, DEFAULT_TURNS, SNAPS
 from .transport import ask, list_models
 from .snapshot import snap_clean
+from .apply import apply_diff, diff_of
 from .loop import agent
+from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from .auth import renew_if_old
 from .batch import batch
 from .mcp import mcp, notes_call
+from .repl import chat
 
 
 def setup(path):
@@ -41,14 +44,146 @@ def setup(path):
     return 0
 
 
+AGENT_VALUES = ("--dir", "-m", "--model", "--max-turns", "--notes", "--checks", "--run", "--pack", "--preload", "--spec",
+                "--goal", "--done-when", "--item", "--brief", "--start", "--dont-touch")
+
+
+def _agent_cmd(args):
+    folder, model, turns, write, web, multi, notes, checks, preload = ".", None, DEFAULT_TURNS, False, False, False, None, None, []
+    run_cmd = None
+    pack = []
+    spec = {}
+    while args and args[0].startswith("-"):
+        f = args.pop(0)
+        if f in AGENT_VALUES and not args:
+            raise ValueError("%s needs a value" % f)
+        if f == "--dir":
+            folder = args.pop(0)
+        elif f in ("-m", "--model"):
+            model = args.pop(0)
+        elif f == "--max-turns":
+            turns = int(args.pop(0))
+        elif f == "--write":
+            write = True
+        elif f == "--web":
+            web = True
+        elif f == "--multi":
+            multi = True
+        elif f == "--notes":
+            notes = args.pop(0)
+        elif f == "--checks":   # a JSON file holding a list of checks
+            checks = json.load(open(args.pop(0), encoding="utf-8"))
+        elif f == "--run":      # confirmed unsandboxed cmd check for write jobs
+            run_cmd = args.pop(0)
+        elif f == "--pack":     # repeatable: a file or folder, opened whole before turn 1
+            pack.append(args.pop(0))
+        elif f == "--preload":  # repeatable: path or path:START-END
+            preload.append(args.pop(0))
+        elif f == "--spec":     # a JSON file: goal, items, done_when, brief_files, start_files, dont_touch, context
+            spec.update(json.load(open(args.pop(0), encoding="utf-8")))
+        elif f in ("--goal", "--done-when"):
+            spec[f[2:].replace("-", "_")] = args.pop(0)
+        elif f in ("--item", "--brief", "--start", "--dont-touch"):   # repeatable
+            k = {"--item": "items", "--brief": "brief_files", "--start": "start_files", "--dont-touch": "dont_touch"}[f]
+            spec.setdefault(k, []).append(args.pop(0))
+        else:
+            raise ValueError("unknown option %s. Run fuv-gemini --help" % f)
+    if run_cmd is not None and not write:
+        print("fuv-gemini agent: --run requires --write", file=sys.stderr)
+        sys.exit(1)
+    if not os.path.isdir(folder):
+        raise ValueError("no such folder: %s" % folder)
+    task = " ".join(args) or (None if spec.get("goal") or sys.stdin.isatty() else sys.stdin.read())
+    if not (task or "").strip() and not spec.get("goal"):
+        raise ValueError('say what to do, for example: fuv-gemini agent %s--dir . "fix the typo in index.html"'
+                         % ("--write " if write else ""))
+    if write and task:   # a plain sentence is enough; fields given as options win
+        auto = spec_from_text(task)
+        if spec.get("goal"):
+            auto.pop("goal")
+        spec = dict(auto, **spec)
+        if spec["goal"] == " ".join(task.split()):
+            task = None   # the goal already says all of it
+    elif write:
+        spec.setdefault("done_when", TEXT_DONE_WHEN)
+    renew_if_old()   # long jobs: sign in again before, not mid-job
+    r = agent(task, folder, model, turns, progress=lambda s: print("  " + s, file=sys.stderr, flush=True),
+              write=write, web=web, multi=multi, notes=notes,
+              checks=checks, preload=preload, spec=spec or None, pack=pack or None, run_cmd=run_cmd)
+    if r.get("suggested_notes"):
+        print("suggested notes (check before: fuv-gemini notes %s add ...):\n  - %s" % (
+            notes, "\n  - ".join(r["suggested_notes"])), file=sys.stderr)
+    if write:
+        print("snapshot: %s\n%s" % (r["snapshot"], r["diffstat"] or "(no changes)"))
+    print("[%s] %s, %d turns, %ds\n\n%s\n\nread: %s\nlog: %s" % (
+        r["result"], r["model"], r["turns"], r["seconds"], r["answer"], ", ".join(r["files_read"]) or "-", r["log"]))
+    return
+
+
 def main():
     args = sys.argv[1:]
+    if not args and sys.stdin.isatty():
+        return chat()
+    if args[:1] == ["chat"]:
+        args.pop(0)
+        folder, write, model = ".", False, None
+        while args and args[0].startswith("-"):
+            f = args.pop(0)
+            if f == "--dir":
+                folder = args.pop(0)
+            elif f == "--write":
+                write = True
+            elif f in ("-m", "--model"):
+                model = args.pop(0)
+            else:
+                print("usage: fuv-gemini chat [--dir DIR] [--write] [-m MODEL]", file=sys.stderr)
+                return
+        return chat(folder=folder, write=write, model=model)
     if args[:1] == ["--mcp"]:
         return mcp()
     if args[:1] == ["setup"]:
         sys.exit(setup(args[1] if len(args) > 1 else "fuv-settings.json"))
     if args[:1] == ["clean"]:
         return snap_clean(args[1] if len(args) > 1 else "--all")
+    if args[:1] == ["apply"]:
+        args.pop(0)
+        folder, snap_arg = ".", None
+        while args:
+            f = args.pop(0)
+            if f == "--dir" and args:
+                folder = args.pop(0)
+            elif not f.startswith("-") and snap_arg is None:
+                snap_arg = f
+            else:
+                print("usage: fuv-gemini apply SNAPSHOT_ID [--dir DIR]", file=sys.stderr)
+                return
+        if not snap_arg:
+            print("usage: fuv-gemini apply SNAPSHOT_ID [--dir DIR]", file=sys.stderr)
+            return
+        snap = _Path(snap_arg) if (os.path.isabs(snap_arg) or os.path.isdir(snap_arg)) else _Path(SNAPS) / os.path.basename(snap_arg)
+        if not snap.is_dir():
+            print("fuv-gemini apply: snapshot not found: %s" % snap, file=sys.stderr)
+            sys.exit(1)
+        diff = diff_of(snap)
+        if not diff.strip():
+            print("nothing to apply")
+            return
+        stat = subprocess.run(["git", "-C", str(snap), "diff", "HEAD", "--stat"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
+        print(stat, end="" if stat.endswith("\n") else "\n")
+        try:
+            ans = input("Apply to %s? [y/N] " % folder).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            ans = ""
+        if ans == "y":
+            ok, msg = apply_diff(folder, diff)
+            print(msg)
+            if not ok:
+                sys.exit(1)
+        else:
+            print("not applied; the changes stay in %s" % snap)
+        return
     if args[:1] == ["notes"]:
         # fuv-gemini notes | notes NAME | notes NAME add "fact" | notes NAME rm N
         a = {"action": "list"} if len(args) == 1 else {"action": "read", "name": args[1]}
@@ -72,52 +207,14 @@ def main():
         print("results: " + d)
         return
     if args[:1] == ["agent"]:
-        renew_if_old()   # long jobs: sign in again before, not mid-job
-        args.pop(0)
-        folder, model, turns, write, web, multi, notes, checks, preload = ".", None, 25, False, False, False, None, None, []
-        pack = []
-        spec = {}
-        while args and args[0].startswith("-"):
-            f = args.pop(0)
-            if f == "--dir":
-                folder = args.pop(0)
-            elif f in ("-m", "--model"):
-                model = args.pop(0)
-            elif f == "--max-turns":
-                turns = int(args.pop(0))
-            elif f == "--write":
-                write = True
-            elif f == "--web":
-                web = True
-            elif f == "--multi":
-                multi = True
-            elif f == "--notes":
-                notes = args.pop(0)
-            elif f == "--checks":   # a JSON file holding a list of checks
-                checks = json.load(open(args.pop(0)))
-            elif f == "--pack":     # repeatable: a file or folder, opened whole before turn 1
-                pack.append(args.pop(0))
-            elif f == "--preload":  # repeatable: path or path:START-END
-                preload.append(args.pop(0))
-            elif f == "--spec":     # a JSON file: goal, items, done_when, brief_files, start_files, dont_touch, context
-                spec.update(json.load(open(args.pop(0))))
-            elif f in ("--goal", "--done-when"):
-                spec[f[2:].replace("-", "_")] = args.pop(0)
-            elif f in ("--item", "--brief", "--start", "--dont-touch"):   # repeatable
-                k = {"--item": "items", "--brief": "brief_files", "--start": "start_files", "--dont-touch": "dont_touch"}[f]
-                spec.setdefault(k, []).append(args.pop(0))
-        task = " ".join(args) or (None if spec.get("goal") else sys.stdin.read())
-        r = agent(task, folder, model, turns, progress=lambda s: print("  " + s, file=sys.stderr, flush=True),
-                  write=write, web=web, multi=multi, notes=notes,
-                  checks=checks, preload=preload, spec=spec or None, pack=pack or None)
-        if r.get("suggested_notes"):
-            print("suggested notes (check before: fuv-gemini notes %s add ...):\n  - %s" % (
-                notes, "\n  - ".join(r["suggested_notes"])), file=sys.stderr)
-        if write:
-            print("snapshot: %s\n%s" % (r["snapshot"], r["diffstat"] or "(no changes)"))
-        print("[%s] %s, %d turns, %ds\n\n%s\n\nread: %s\nlog: %s" % (
-            r["result"], r["model"], r["turns"], r["seconds"], r["answer"], ", ".join(r["files_read"]) or "-", r["log"]))
-        return
+        try:
+            return _agent_cmd(args[1:])
+        except KeyboardInterrupt:
+            sys.exit("\nfuv-gemini agent: stopped")
+        except Exception as e:   # one clear line for a person; FUV_DEBUG=1 shows the whole error
+            if os.environ.get("FUV_DEBUG"):
+                raise
+            sys.exit("fuv-gemini agent: %s" % (" ".join(str(e).split()) or type(e).__name__))
     web = cont = False
     model = None
     while args and args[0].startswith("-"):
@@ -129,7 +226,19 @@ def main():
         elif f in ("-m", "--model"):
             model = args.pop(0)
         elif f == "--models":
-            return list_models()
+            try:
+                return list_models()
+            except urllib.error.HTTPError as e:
+                if os.environ.get("FUV_DEBUG"):
+                    raise
+                if e.code == 403:
+                    sys.exit("fuv-gemini --models: this FUV account is not allowed to list models; questions and chat still work.")
+                reason = " ".join(str(getattr(e, "reason", "") or "").split())
+                sys.exit("fuv-gemini --models: HTTP %s%s" % (e.code, (": " + reason) if reason else ""))
+            except Exception as e:
+                if os.environ.get("FUV_DEBUG"):
+                    raise
+                sys.exit("fuv-gemini --models: %s" % (" ".join(str(e).split()) or type(e).__name__))
         else:
             print(sys.modules[__package__].__doc__)
             return
@@ -137,13 +246,13 @@ def main():
     if not q.strip():
         print(sys.modules[__package__].__doc__)
         return
-    session = open(STATE).read().strip() if cont and os.path.exists(STATE) else None
+    session = open(STATE, encoding="utf-8").read().strip() if cont and os.path.exists(STATE) else None
     try:
         out, sess = ask(q, session, web, model)
     except Exception as e:
         sys.exit("fuv-gemini: %s" % e)
     if sess:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        open(STATE, "w").write(sess)
+        open(STATE, "w", encoding="utf-8").write(sess)
     print(out)
 

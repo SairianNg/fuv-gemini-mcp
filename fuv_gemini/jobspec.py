@@ -91,6 +91,15 @@ def job_spec(spec, task=None, write=False):
     return s
 
 
+TEXT_DONE_WHEN = "the student request is done and the changed files are consistent"
+
+
+def spec_from_text(text):
+    """A write brief from one plain sentence, for a person typing (chat, `agent --write "..."`).
+    Agents calling over MCP still have to fill goal and done_when themselves."""
+    return {"goal": " ".join(str(text).split())[:300], "done_when": TEXT_DONE_WHEN}
+
+
 def touch_refused(path, dont_touch):
     for g in dont_touch or []:
         g = g.strip("/")

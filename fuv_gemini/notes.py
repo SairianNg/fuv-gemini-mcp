@@ -14,7 +14,7 @@ def _notes_path(name):
 
 def notes_read(name):
     f = _notes_path(name)
-    return open(f).read() if os.path.exists(f) else ""
+    return open(f, encoding="utf-8").read() if os.path.exists(f) else ""
 
 
 def notes_lines(name):
@@ -27,7 +27,7 @@ def notes_write(name, lines):
     if len(body) > NOTES_MAX:
         raise ValueError("notes '%s' would be %d chars (max %d); remove or shorten old notes first"
                          % (name, len(body), NOTES_MAX))
-    open(_notes_path(name), "w").write(body)
+    open(_notes_path(name), "w", encoding="utf-8").write(body)
     return body
 
 

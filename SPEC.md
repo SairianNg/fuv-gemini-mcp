@@ -44,6 +44,11 @@ anything outside the job's folder or copy.
   function (≤ 2,000 chars) run in the page after the actions, returning `{ok: bool, ...numbers}`.
   Gemini sees its source and result but can't change it. A failed probe is always a problem (not
   compared with before); a passing one shows its numbers. 10 s limit; not run on the baseline.
+  **Picture measurements** (since 16 Dec): Gemini can't be sent images (the session upload method
+  answers 404), so a page whose canvas covers 20% of the window gets two screenshots a second apart,
+  measured and reported as text: edge width, empty share, movement, main colours, a coarse tile map,
+  and what changed versus before the edits. Taken after `actions`, before `probe`. Information only,
+  never a failure. `"look": true` measures any page's window, `false` turns it off.
 - **command** (e.g. `npm test`): needs the bubblewrap sandbox (no network, home hidden, throwaway
   folder). It is **refused on this machine** because AppArmor blocks it until an admin adds a profile.
 
@@ -53,7 +58,7 @@ anything outside the job's folder or copy.
 |---|---|---|
 | Jobs at once | 2 per person (more wait in a queue) | seat fair use |
 | Step time | 10–70 s per step; jobs usually 3–15 min | each step resends the whole job |
-| Turns | 30 by default; read jobs stop at 15 min, write jobs at 30 min | |
+| Turns | 40 by default; time limit 36 s per turn for read jobs, 72 s for write jobs (24 / 48 min at 40) | raised 14 Dec 2026; each job adds a line to `~/.cache/fuv-gemini/runs.jsonl` so the limit can be set from real use |
 | Stuck stop | same call 3× with no edit between, or 4 failed steps in a row | stop wasted turns |
 | Reply size | 3,000 chars for reads and final; write steps uncapped, 250 lines per write call | small steps |
 | Open files (WORKSPACE) | 1,000,000 chars; least recently used view closes beyond it | 8 Dec 2026 test: a 1.5M-char prompt (69 files) answered 5/5 recall questions in 51 s; Google's cap is 800,000 tokens per chat. Was 70,000, which made jobs re-read files |

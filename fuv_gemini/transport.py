@@ -4,7 +4,25 @@ import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import ALIASES, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
-from .auth import token
+from . import auth as _auth
+
+
+def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
+    """Open an authenticated Google request; on 401, forget the token, fetch a fresh one, and retry once."""
+    for retried in (False, True):
+        tok = _auth.token()
+        hdrs = dict(headers or {})
+        hdrs["Authorization"] = "Bearer " + tok
+        hdrs["x-goog-user-project"] = PROJECT
+        req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return read(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and not retried:
+                _auth.clear_token(tok)
+                continue
+            raise
 
 
 def ask(question, session=None, web=False, model=None):
@@ -21,12 +39,9 @@ def ask(question, session=None, web=False, model=None):
     model = ALIASES.get(model, model) if model is not None else DEFAULT_MODEL
     if model:
         body["generationSpec"] = {"modelId": model}
-    req = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
-        "Authorization": "Bearer " + token(), "x-goog-user-project": PROJECT,
-        "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            chunks = json.load(r)
+        chunks = _urlopen_auth(URL, 300, json.load, data=json.dumps(body).encode(), method="POST",
+                               headers={"Content-Type": "application/json"})
     except urllib.error.HTTPError as e:
         msg = e.read().decode(errors="replace")
         try:
@@ -37,10 +52,11 @@ def ask(question, session=None, web=False, model=None):
         raise RuntimeError("HTTP %s: %s" % (e.code, msg[:500]))
     if isinstance(chunks, dict):
         chunks = [chunks]
-    text, sources, sess, state = [], [], None, None
+    text, sources, sess, state, skipped = [], [], None, None, []
     for ch in chunks:
         a = ch.get("answer", {})
         state = a.get("state", state)
+        skipped += a.get("assistSkippedReasons", [])
         for rep in a.get("replies", []):
             g = rep.get("groundedContent", {})
             c = g.get("content", {})
@@ -53,7 +69,11 @@ def ask(question, session=None, web=False, model=None):
                     if s.strip() not in sources:
                         sources.append(s.strip())
         sess = (ch.get("sessionInfo") or {}).get("session", sess)
-    out = "".join(text).strip() or "(no answer, state %s)" % state
+    out = "".join(text).strip()
+    if not out and "NON_ASSIST_SEEKING_QUERY_IGNORED" in skipped:   # e.g. a bare "say hello"
+        out = "Gemini skipped this because it looked like a greeting, not a question. Try asking a question."
+    elif not out:
+        out = "(no answer, state %s%s)" % (state, ": " + ", ".join(skipped) if skipped else "")
     if sources:
         out += "\n\nSources:\n" + "\n".join("- " + s for s in sources[:10])
     return out, sess
@@ -63,10 +83,7 @@ def list_models():
     if not URL:
         raise RuntimeError(NO_SETTINGS)
     base = URL.split("/assistants/")[0]
-    req = urllib.request.Request(base, headers={"Authorization": "Bearer " + token(),
-                                                "x-goog-user-project": PROJECT})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        cfg = json.load(r).get("modelConfigs", {})
+    cfg = _urlopen_auth(base, 60, json.load).get("modelConfigs", {})
     for m, s in sorted(cfg.items()):
         print(("on   " if s == "MODEL_ENABLED" else "off  ") + m + ("   <- default" if m == DEFAULT_MODEL else ""))
 _RESOLVED = {}
@@ -161,13 +178,12 @@ def _assist_raw(query, model, web=False, cut=False):
             "toolsSpec": {"vertexAiSearchSpec": {"dataStoreSpecs": []}}}
     if web:
         body["toolsSpec"]["webGroundingSpec"] = {}
+    payload = json.dumps(body).encode()
+    reader = _read_stream if cut else json.load
     for attempt in range(3):
-        req = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
-            "Authorization": "Bearer " + token(), "x-goog-user-project": PROJECT,
-            "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
-                chunks = _read_stream(r) if cut else json.load(r)
+            chunks = _urlopen_auth(URL, 300, reader, data=payload, method="POST",
+                                   headers={"Content-Type": "application/json"})
             break
         except urllib.error.HTTPError as e:
             if e.code in (429, 500, 502, 503) and attempt < 2:

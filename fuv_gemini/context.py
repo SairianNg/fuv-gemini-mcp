@@ -40,7 +40,7 @@ class Workspace:
     def _lines(self, path):
         try:
             p, _ = self.t._path(path)
-            return open(p, errors="replace").read().splitlines()
+            return open(p, encoding="utf-8", errors="replace").read().splitlines()
         except (OSError, ValueError):
             return None
 

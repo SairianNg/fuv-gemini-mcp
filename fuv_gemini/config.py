@@ -43,6 +43,10 @@ ALIASES = {"carbon": "gemini-4-carbon", "neon": "gemini-4-neon", "hydrogen": "ge
            "argon": "gemini-4-argon", "flash": "gemini-3.5-flash", "auto": ""}
 AGENT_MODEL = os.environ.get("FUV_GEMINI_AGENT_MODEL", "gemini-4-neon")
 RUNS = os.path.expanduser("~/.cache/fuv-gemini/runs")
+# One summary line per finished job (turns used, result, files/lines changed): the data for setting limits.
+RUNS_SUMMARY = os.path.expanduser("~/.cache/fuv-gemini/runs.jsonl")
+DEFAULT_TURNS = 40        # turns per agent job (was 25/30; raised 14 Dec 2026, to be set from runs.jsonl)
+SECONDS_PER_TURN = 36     # time limit = turns x this (read jobs) or x 2 (write jobs): 40 turns -> 24 / 48 min
 EMAIL = _re.compile(r"[A-Za-z0-9_.+-]+(?:@|%40)[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")
 DENY = _re.compile(r"(^|/)(\.git|node_modules|__pycache__|pb_data|\.venv)(/|$)|(^|/)\.env|\.(db|sqlite3?|pem|key|p12)$"
                    r"|credential|secret|id_rsa|id_ed25519", _re.I)
@@ -60,6 +64,7 @@ PACK_FILE_MAX = 200000  # chars; a bigger file in a packed folder is skipped (mi
 RECENT_STEPS = 3          # past steps shown in full; older ones are one ledger line each
 NOTE_MAX = 2000        # max chars of the agent's pinned <YOUR_NOTES>
 MAX_CHECKS = 4         # check calls per job (the automatic one at the end is extra)
+MAX_FIX_TRIES = 5      # failed-check push-backs on final before accepting the failure
 
 
 # ---------- notes: memory between jobs, kept by the checker ----------
@@ -80,7 +85,9 @@ SNAPS = os.path.expanduser("~/.cache/fuv-gemini/snap")
 #   {"name": "tests", "cmd": ["npm", "test"], "cwd": "cnc-cam", "timeout": 120}
 #       runs a command in a bubblewrap sandbox (no network, home hidden, a throwaway copy of cwd).
 #       Refused when bubblewrap can't start (AppArmor blocks unprivileged user namespaces by default).
-CHECK_PAGE = os.path.join(DATA_DIR, "check-page.js")
+# Run from a clone: use the clone's own tester, not an older installed one.
+_SRC_CHECK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "check-page.js")
+CHECK_PAGE = _SRC_CHECK if os.path.exists(_SRC_CHECK) else os.path.join(DATA_DIR, "check-page.js")
 
 
 def _first_path(*cands):

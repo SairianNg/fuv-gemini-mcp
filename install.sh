@@ -46,7 +46,7 @@ cat <<'MSG'
 Next:
   1. Sign in with YOUR FUV account:
        gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
-  2. Test:   fuv-gemini --models
+  2. Test:   fuv-gemini "say hi in five words"
   3. Add to Claude Code:
        claude mcp add --scope user fuv-gemini -- ~/.local/bin/fuv-gemini --mcp
 MSG

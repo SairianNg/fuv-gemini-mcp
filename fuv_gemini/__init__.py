@@ -9,15 +9,17 @@ Terminal:  fuv-gemini "question"            new chat
            fuv-gemini --web "question"       also search the web
            fuv-gemini -m neon "question"      pick a model (default carbon)
            fuv-gemini --models                list the models FUV has switched on
+Chat:      fuv-gemini [chat [--dir DIR] [--write] [-m MODEL]]   interactive agent chat
 Batch:     fuv-gemini batch JOBS.jsonl [--parallel 2] [--out DIR]   (one {"id","task","dir"} per line)
 Research:  fuv-gemini agent --web --dir DIR "task"   (adds a web_search tool; sources listed)
 Write:     fuv-gemini agent --write --dir DIR "task"   (edits a throwaway copy; prints snapshot + diff)
+Apply:     fuv-gemini apply SNAPSHOT_ID [--dir DIR]    (apply a write job's snapshot to your real files)
 Clean:     fuv-gemini clean [SNAPSHOT_ID|--all]
-Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 25] "task"   (read-only)
+Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 40] "task"   (read-only)
 MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
 """
-from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, mcp, cli
-from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
+from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, mcp, apply, repl, cli
+from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
 from .auth import login_warning, token
 from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _red, _resolve, ask, list_models
 from .rules import AGENT_RULES, CHECK_RULES, MULTI_RULES, NOTES_RULES, WEB_RULES, WRITE_RULES
@@ -31,4 +33,6 @@ from .jobspec import FIELDS, job_spec, touch_refused
 from .loop import _pad_text, _pad_update, _preload_args, agent
 from .batch import batch
 from .mcp import AGENT_TOOL, NOTES_TOOL, RESULT_TOOL, TOOL, _JOBS, _SLOTS, _job_file, job_status, mcp, notes_call, start_job
+from .apply import apply_diff, diff_of
+from .repl import chat
 from .cli import main

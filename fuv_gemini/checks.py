@@ -1,5 +1,5 @@
 """Caller-defined checks: page checks (Node + Playwright) and sandboxed commands."""
-import json, os, subprocess, sys, urllib.error, urllib.request
+import json, os, shlex, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -38,6 +38,8 @@ def check_specs(checks):
         if not _re.fullmatch(r"[a-z0-9_-]{1,30}", str(c["name"])) or c["name"] in names:
             raise ValueError("check names: unique, lowercase letters, digits, - or _")
         names.add(c["name"])
+        if "sandbox" in c:
+            raise ValueError("sandbox can only be turned off by the student with /run or --run")
         if "page" in c and "cmd" in c:
             raise ValueError("a check is either page or cmd, not both")
         if "page" in c:
@@ -60,6 +62,8 @@ def check_specs(checks):
             if "probe" in c:
                 if not isinstance(c["probe"], str) or not c["probe"].strip() or len(c["probe"]) > 2000:
                     raise ValueError("probe must be a non-empty string of at most 2000 chars")
+            if "look" in c and not isinstance(c["look"], bool):
+                raise ValueError("look is true or false")
             if "timeout_s" in c and not (isinstance(c["timeout_s"], (int, float)) and 5 <= c["timeout_s"] <= 90):
                 raise ValueError("timeout_s is seconds for page load and probe, 5 to 90")
         elif "cmd" in c:
@@ -67,12 +71,38 @@ def check_specs(checks):
                 raise ValueError("probe is only supported on page checks")
             if not (isinstance(c["cmd"], list) and c["cmd"] and all(isinstance(x, str) for x in c["cmd"])):
                 raise ValueError("cmd is a list of strings, e.g. [\"npm\", \"test\"]")
+            if "timeout" in c:
+                t = c["timeout"]
+                if not (isinstance(t, int) and not isinstance(t, bool) and 5 <= t <= 600):
+                    raise ValueError("timeout must be an int between 5 and 600 seconds")
             if not _sandbox_ok():
                 raise ValueError(SANDBOX_MSG)
         else:
             raise ValueError("a check needs page or cmd")
         out.append(c)
     return out
+
+
+def split_cmd(cmd):
+    """Split a shell-style command string into argv; strip surrounding quotes on Windows."""
+    parts = shlex.split(cmd, posix=(os.name != "nt"))
+    if os.name == "nt":
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'") else p for p in parts]
+    return parts
+
+
+def run_check(cmd):
+    """Build an unsandboxed cmd check spec for a user-confirmed command string."""
+    return {"name": "run", "cmd": split_cmd(cmd), "sandbox": False, "timeout": 60}
+
+
+def _trim(text, head=30, tail=40, cap=3500):
+    """Keep the first `head` lines and last `tail` lines, then cap total characters keeping the start."""
+    lines = text.splitlines()
+    if len(lines) > head + tail:
+        cut = len(lines) - head - tail
+        lines = lines[:head] + ["... (%d lines cut) ..." % cut] + lines[-tail:]
+    return "\n".join(lines)[:cap]
 
 
 def _inside(base, rel):
@@ -103,18 +133,38 @@ def _page_facts(top, specs):
             entry["probe"] = c["probe"]
         if "timeout_s" in c:
             entry["timeout_s"] = c["timeout_s"]
+        if "look" in c:
+            entry["look"] = c["look"]
         pages.append(entry)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as f:
         json.dump({"root": str(root), "pages": pages}, f)
     try:
         slow = sum(2 * p.get("timeout_s", 0) * len(p["widths"]) for p in pages)   # load + probe per width
-        r = subprocess.run([NODE, config.CHECK_PAGE, f.name], capture_output=True, text=True, timeout=240 + slow,
+        r = subprocess.run([NODE, config.CHECK_PAGE, f.name], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240 + slow,
                            cwd=tempfile.gettempdir(), env=dict(os.environ, NODE_PATH=PW_MODULES))
     finally:
         os.unlink(f.name)
     if r.returncode != 0:
         raise RuntimeError("page check crashed: " + (r.stderr or r.stdout)[-400:])
     return json.loads(r.stdout)
+
+
+def _look_text(p, before=None):
+    """The picture measurements as a few lines for a model that can't see images. Never a failure."""
+    k = p["look"]
+    if "error" in k:
+        return "%s picture (%dpx): could not be measured: %s" % (p["path"], p["width"], k["error"])
+    def was(key, unit):
+        old = (before or {}).get(key)
+        return "" if old is None or old == k[key] else " (was %s%s before your edits)" % (old, unit)
+    edge = "no strong edges" if k["edge_px"] is None else "edges typically %spx wide%s, softest tenth %spx or more" % (
+        k["edge_px"], was("edge_px", "px"), k["edge_px_soft"])
+    return ("%s picture of the %s (%dpx): %s; %s%% of it is empty%s, %s%% along its border%s; "
+            "%s%% of pixels changed in about 1 s%s; colours %s\n"
+            "  map (main colour per tile, lowercase = empty tile):\n  %s" % (
+                p["path"], k["of"], p["width"], edge, k["empty"], was("empty", "%"), k["rim_empty"],
+                was("rim_empty", "%"), k["moved"], was("moved", "%"),
+                ", ".join("%s=%s %d%%" % tuple(c) for c in k["colours"]), "\n  ".join(k["map"])))
 
 
 def _page_diff(base, cur):
@@ -144,6 +194,8 @@ def _page_diff(base, cur):
         out += [at + "hard to read: " + x for x in p.get("low", []) if k(x) not in bw]
         gone = [v for v in b.get("visible", []) if v not in set(p.get("visible", []))]
         out += [at + "control no longer visible: " + v for v in gone]
+        if p.get("look"):
+            info.append(_look_text(p, b.get("look")))
         pr = p.get("probe")
         if pr is not None:
             detail = pr["error"] if "error" in pr else pr.get("value", "")
@@ -196,6 +248,22 @@ class _Checker:
         try:
             shutil.copytree(cwd, work / "w", symlinks=True,
                             ignore=shutil.ignore_patterns(".git", "node_modules"))
+            if c.get("sandbox") is False:
+                timeout = int(c.get("timeout", 60))
+                cmd = list(c["cmd"])
+                if os.name == "nt":
+                    cmd[0] = shutil.which(cmd[0]) or cmd[0]
+                try:
+                    r = subprocess.run(cmd, cwd=str(work / "w"), capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", timeout=timeout,
+                                       env=dict(os.environ, CI="1", PYTHONDONTWRITEBYTECODE="1"),
+                                       stdin=subprocess.DEVNULL)
+                    text, ok = (r.stdout + r.stderr), r.returncode == 0
+                    return ok, "exit %d\n%s" % (r.returncode, _trim(_red(text)))
+                except subprocess.TimeoutExpired:
+                    return False, "timed out after %ss (a program waiting for input or a server never ends; use a command that exits)" % timeout
+                except FileNotFoundError:
+                    return False, "command not found: %s" % c["cmd"][0]
             home = os.path.realpath(os.path.expanduser("~"))
             args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
                     "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
@@ -211,9 +279,9 @@ class _Checker:
             args += ["--setenv", "HOME", "/tmp", "--setenv", "CI", "1",
                      "--setenv", "PATH", os.path.dirname(NODE) + ":/usr/bin:/bin", "--chdir", str(cwd)]
             try:
-                r = subprocess.run(args + c["cmd"], capture_output=True, text=True, timeout=int(c.get("timeout", 120)))
+                r = subprocess.run(args + c["cmd"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=int(c.get("timeout", 120)))
                 text, ok = (r.stdout + r.stderr), r.returncode == 0
-                return ok, "exit %d\n%s" % (r.returncode, _red(text)[-3000:])
+                return ok, "exit %d\n%s" % (r.returncode, _trim(_red(text)))
             except subprocess.TimeoutExpired:
                 return False, "timed out after %ss" % c.get("timeout", 120)
         finally:
@@ -223,7 +291,7 @@ class _Checker:
         specs = [c for c in self.specs if name in (None, "", c["name"])]
         if not specs:
             return {"error": "no check named %r; checks: %s" % (name, ", ".join(c["name"] for c in self.specs))}
-        parts, ok = [], True
+        parts, ok, pictures = [], True, []
         try:
             pages = [c for c in specs if "page" in c]
             if pages:
@@ -232,6 +300,8 @@ class _Checker:
                 ok = ok and not new
                 head = ("OK, no new problems" if not new else
                         "%d NEW problem(s):\n- " % len(new) + "\n- ".join(new[:25]))
+                pictures = [x for x in info if " picture of the " in x or " picture (" in x]
+                info = [x for x in info if x not in pictures]
                 if info:
                     head += "\n" + "\n".join(info[:25])
                 parts.append("page checks: " + head)
@@ -243,6 +313,9 @@ class _Checker:
         except Exception as e:
             return {"error": "check could not run: %s: %s" % (type(e).__name__, str(e)[:300])}
         report = "\n".join(parts)[:4000]
+        for x in pictures:   # last, and only whole: they must never push a failure out of the report
+            if len(report) + len(x) < 6000:
+                report += "\n" + x
         if len(specs) == len(self.specs):   # every check ran
             self.last = (changes, ok, report)
         return {"ok": ok, "report": report}

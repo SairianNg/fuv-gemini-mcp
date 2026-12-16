@@ -3,7 +3,7 @@ import json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import RUNS
+from .config import RUNS, DEFAULT_TURNS
 from .auth import login_warning, renew_if_old, token
 from .transport import ask
 from .notes import notes_add, notes_lines, notes_list, notes_names, notes_remove
@@ -52,7 +52,7 @@ AGENT_TOOL = {
         "write": {"type": "boolean", "description": "allow edits in a throwaway copy (default false)"},
         "web": {"type": "boolean", "description": "add web_search for research (default false)"},
         "model": {"type": "string", "description": "neon (default, careful), argon (faster), hydrogen, carbon (slow)"},
-        "max_turns": {"type": "integer", "description": "default 30"},
+        "max_turns": {"type": "integer", "description": "default 40"},
         "notes": {"type": "string", "description": "notes file name(s), comma-separated, max 3 (see gemini_notes), "
                   "shown to Gemini on every step; 'general' is always added if it exists. The result then has "
                   "suggested_notes; check them before adding."},
@@ -139,20 +139,20 @@ def start_job(a):
     st = {"job": jid, "status": "queued", "task": a.get("task") or a.get("goal"), "dir": a["dir"], "last_step": None,
           "login_warning": login_warning()}
     _JOBS[jid] = st
-    json.dump(st, open(_job_file(jid), "w"))
+    json.dump(st, open(_job_file(jid), "w", encoding="utf-8"))
 
     def run():
         with _SLOTS:
             st["status"] = "running"
             try:
-                r = agent(a.get("task"), a["dir"], a.get("model"), int(a.get("max_turns", 30)),
+                r = agent(a.get("task"), a["dir"], a.get("model"), int(a.get("max_turns", DEFAULT_TURNS)),
                           progress=lambda s: st.update(last_step=s), write=bool(a.get("write")),
                           web=bool(a.get("web")), multi=True, notes=a.get("notes") or None,
                           checks=a.get("checks"), preload=a.get("preload"), spec=spec, pack=a.get("pack"))
                 st.update(status="done", result=r)
             except Exception as e:
                 st.update(status="done", result={"result": "error", "answer": "%s: %s" % (type(e).__name__, e)})
-            json.dump(st, open(_job_file(jid), "w"), indent=1)
+            json.dump(st, open(_job_file(jid), "w", encoding="utf-8"), indent=1)
     threading.Thread(target=run, daemon=True).start()
     return st
 
@@ -160,7 +160,7 @@ def start_job(a):
 def job_status(jid):
     st = _JOBS.get(jid)
     if st is None and os.path.exists(_job_file(jid)):
-        st = json.load(open(_job_file(jid)))
+        st = json.load(open(_job_file(jid), encoding="utf-8"))
         if st.get("status") != "done":
             st["status"] = "lost (the MCP server restarted while it ran; start it again)"
     return st

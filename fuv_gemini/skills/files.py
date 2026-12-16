@@ -15,7 +15,7 @@ def list_dir(job, a):
         if DENY.search(rel):
             continue
         items.append(x.name + "/" if x.is_dir() else "%s (%d lines)" % (
-            x.name, sum(1 for _ in open(x, errors="ignore")) if x.stat().st_size < 2e6 else -1))
+            x.name, sum(1 for _ in open(x, encoding="utf-8", errors="replace")) if x.stat().st_size < 2e6 else -1))
     return {"path": r, "entries": items[:200], "more": max(0, len(items) - 200)}
 
 
@@ -24,7 +24,7 @@ def read_file(job, a):
     p, r = job._path(a.get("path"))
     start = max(1, int(a.get("start", 1)))
     n = min(MAX_LINES, max(1, int(a.get("lines", MAX_LINES))))
-    lines = open(p, errors="replace").read().splitlines()
+    lines = open(p, encoding="utf-8", errors="replace").read().splitlines()
     chunk = lines[start - 1:start - 1 + n]
     job.read.append("%s:%d-%d" % (r, start, start + len(chunk) - 1))
     job.seen.add(r)
@@ -44,7 +44,7 @@ def grep(job, a):
         rel = f.relative_to(job.root).as_posix()
         if DENY.search(rel) or f.stat().st_size > 2e6:
             continue
-        for i, line in enumerate(open(f, errors="ignore"), 1):
+        for i, line in enumerate(open(f, encoding="utf-8", errors="replace"), 1):
             if rx.search(line):
                 hits.append("%s:%d: %s" % (rel, i, _red(line.strip())[:200]))
                 if len(hits) >= 40:

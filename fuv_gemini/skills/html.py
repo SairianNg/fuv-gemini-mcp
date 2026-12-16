@@ -148,7 +148,7 @@ def query_html(job, a):
     sel = str(a.get("selector", "")).strip()
     if not sel:
         return {"error": "give a CSS selector, e.g. \"#job-card .btn\""}
-    text = open(p, errors="replace").read()
+    text = open(p, encoding="utf-8", errors="replace").read()
     tests = [_complex(s.strip()) for s in sel.split(",") if s.strip()]
     tree = _Tree(text)
     hits = [e for e in tree.all if any(t(e) for t in tests)]
@@ -167,7 +167,7 @@ def query_html(job, a):
             cand = next((b for b in base if b.exists()), base[0])
             cp, crel = job._path(cand.resolve().relative_to(job.root.resolve()).as_posix())
             if not DENY.search(crel) and cp.stat().st_size < 1e6:
-                css += "\n" + open(cp, errors="replace").read()
+                css += "\n" + open(cp, encoding="utf-8", errors="replace").read()
         except (ValueError, OSError):
             pass
     rules = list(_css_rules(css))

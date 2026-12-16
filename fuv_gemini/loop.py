@@ -3,14 +3,14 @@ import json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import MAX_WRITE_LINES, AGENT_MODEL, ALIASES, GROUPABLE, MAX_CHECKS, MAX_LINES, MAX_REPLY, MAX_WRITE_REPLY, NOTE_MAX, RUNS, STALL_STOP, STUCK_ERRORS, WRITE_TOOLS
+from .config import DEFAULT_TURNS, RUNS_SUMMARY, SECONDS_PER_TURN, MAX_WRITE_LINES, AGENT_MODEL, ALIASES, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_REPLY, MAX_WRITE_REPLY, NOTE_MAX, RUNS, STALL_STOP, STUCK_ERRORS, WRITE_TOOLS
 from .transport import _red
 from .rules import OPENINGS, AGENT_RULES, CHECK_RULES, MULTI_RULES, NOTES_RULES, WEB_RULES, WRITE_RULES
 from .notes import notes_block, notes_names
 from .tools import _Tools
-from .snapshot import _git, snap_diff, snapshot
+from .snapshot import _git, repo_root, snap_diff, snapshot
 from .parse import _parse
-from .checks import _Checker, check_specs
+from .checks import _Checker, check_specs, run_check
 from .context import Workspace, build
 from .jobspec import job_spec, touch_refused
 from . import transport
@@ -43,7 +43,7 @@ def _pack(tools, ws, specs):
         for f in cands:
             try:
                 rel = tools._path(f.relative_to(tools.root).as_posix())[1]
-                text = f.read_text(errors="replace")
+                text = f.read_text(encoding="utf-8", errors="replace")
             except (ValueError, OSError):
                 continue            # off-limits (secrets/data) or unreadable: never packed
             if p.is_dir() and len(text) > PACK_FILE_MAX:
@@ -83,6 +83,67 @@ def _pad_update(pad, v, n_items):
     return added
 
 
+def _err_sig(text):
+    """First non-empty line of a check report mentioning Error/FAIL/problem (else first non-empty line)."""
+    lines = [" ".join(l.split()) for l in str(text or "").splitlines() if l.strip()]
+    lines = [l for l in lines if not _re.fullmatch(r"\S+: (PASS|FAIL)|exit -?\d+", l)]
+    # page problems are the "- " lines under the headline; the headline itself ("1 NEW problem(s)") says
+    # nothing about which problem, so two different ones would look like the same error
+    if any(_re.match(r"page checks: \d+ NEW", l) for l in lines):
+        new = [l for l in lines if l.startswith("- ")]
+        if new:
+            return new[0][2:162]
+    lines = [l for l in lines if not l.startswith("page checks: OK")] or lines
+    for l in lines:
+        if any(k in l for k in ("Error", "FAIL", "problem")):
+            return l[:160]
+    return lines[0][:160] if lines else ""
+
+
+def _record_try(pad, n, turn, changed, report):
+    sig = _err_sig(report)
+    who = ", ".join(changed[:3]) or "none"
+    line = ("try %d (turn %d): changed %s -> %s" % (n, turn, who, sig))[:220]
+    pad["tries"] = (pad["tries"] + [line])[-8:]
+    return sig
+
+
+def _open_refs(ws, tools, report, turn):
+    """Open up to 3 project file/line references mentioned in a failed check report in WORKSPACE."""
+    try:
+        text = str(report or "")
+        hits = []
+        for pat in (r'File "([^"]+)", line (\d+)', r'([\w./\\-]+\.(?:py|js|ts|mjs)):(\d+)'):
+            for m in _re.finditer(pat, text):
+                hits.append((m.start(), m.group(1), int(m.group(2))))
+        hits.sort(key=lambda x: x[0])
+        opened, seen = 0, set()
+        for _pos, raw, n in hits:
+            if opened >= 3:
+                break
+            parts = _re.split(r'[\\/]+', raw)
+            rel_raw = None
+            for i, part in enumerate(parts):
+                if part.startswith("fuv-check-") and i + 1 < len(parts) and parts[i + 1] == "w":
+                    rel_raw = "/".join(parts[i + 2:])
+                    break
+            if rel_raw is None:
+                rel_raw = raw.replace("\\", "/")
+            if not rel_raw:
+                continue
+            try:
+                p, rel = tools._path(rel_raw)
+            except Exception:
+                continue
+            if not p.is_file() or (rel, n) in seen:
+                continue
+            seen.add((rel, n))
+            ws.open(rel, max(1, n - 12), n + 12, turn)
+            opened += 1
+    except Exception:
+        pass
+
+
 def _pad_text(pad, n_items):
     t = []
     if pad["plan"]:
@@ -93,6 +154,8 @@ def _pad_text(pad, n_items):
         t.append("ITEMS DONE: %s of %d" % (", ".join(map(str, sorted(pad["done"]))), n_items))
     if pad["questions"]:
         t.append("OPEN QUESTIONS:\n" + "\n".join("  - " + q for q in pad["questions"]))
+    if pad.get("tries"):
+        t.append("TRIES (failed checks so far, oldest first):\n" + "\n".join("  - " + x for x in pad["tries"]))
     return "<YOUR_NOTES>\n%s\n</YOUR_NOTES>" % "\n".join(t)
 
 
@@ -115,7 +178,7 @@ def _to_ws(ws, tools, name, a, out, turn):
             k = str(a.get("content", "")).count("\n") + 1
             ws.open(path, max(1, n - k + 1), max(1, n), turn)
         else:
-            text = open(tools._path(path)[0], errors="replace").read()
+            text = open(tools._path(path)[0], encoding="utf-8", errors="replace").read()
             i = text.find(str(a.get("new", "")))
             if i >= 0:
                 ln = text[:i].count("\n") + 1
@@ -138,7 +201,7 @@ def _mark_changes(ws, tools, calls, outs, turn):
             s, e = max(1, total - str(a.get("content", "")).count("\n")), max(1, total)
         else:
             new = str(a.get("new", ""))
-            text = open(tools._path(path)[0], errors="replace").read()
+            text = open(tools._path(path)[0], encoding="utf-8", errors="replace").read()
             i = text.find(new) if new else -1
             if i < 0:
                 o["changed"] = "lines removed" if not new else "changed by a later edit in this step"
@@ -150,13 +213,20 @@ def _mark_changes(ws, tools, calls, outs, turn):
         o["changed"] = "lines %d-%d (marked N*| in WORKSPACE)" % (s, e)
 
 
-def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None, write=False, web=False,
-          multi=False, notes=None, checks=None, preload=None, brief=None, spec=None, pack=None):
+def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, progress=None, write=False, web=False,
+          multi=False, notes=None, checks=None, preload=None, brief=None, spec=None, pack=None, run_cmd=None):
     model = ALIASES.get(model, model) if model else AGENT_MODEL
     if web and write:
         raise ValueError("web and write can't be in one job (web text could steer edits, and web citations "
                          "make the server delete [n] text). Research first, then a separate write job.")
     specs = check_specs(checks)
+    if run_cmd is not None:
+        if not write:
+            raise ValueError("run_cmd needs write=true (they run on the job's throwaway copy)")
+        rc = run_check(run_cmd)
+        if not rc["cmd"]:
+            raise ValueError("run_cmd is empty")
+        specs.append(rc)
     if specs and not write:
         raise ValueError("checks need write=true (they run on the job's throwaway copy)")
     js = job_spec(spec, task, write)
@@ -170,11 +240,11 @@ def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None
     snap = None
     if write:
         sub = _Path(folder).resolve()
-        top = _Path(_git(sub, "rev-parse", "--show-toplevel").strip())
+        top = repo_root(sub)
         snap = snapshot(top, rid)
         folder = snap / sub.relative_to(top)
-        if max_seconds == 900:
-            max_seconds = 1800
+    if not max_seconds:
+        max_seconds = max_turns * SECONDS_PER_TURN * (2 if write else 1)
     tools, hist = _Tools(folder, write=write, web=web, model=model), []
     ws = Workspace(tools)
     tools.dont_touch = js["dont_touch"]
@@ -190,7 +260,7 @@ def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None
             if "probe" in c:
                 s += " then runs this behaviour test (you cannot change it):\n    " + c["probe"].replace("\n", "\n    ")
             return s
-        rules += CHECK_RULES % ("\n".join("  - %s: %s" % (c["name"], _desc(c)) for c in specs), MAX_CHECKS)
+        rules += CHECK_RULES % ("\n".join("  - %s: %s" % (c["name"], _desc(c)) for c in specs), MAX_CHECKS, MAX_FIX_TRIES)
     task_block = "<TASK>\n%s\n</TASK>" % js["text"]
     if names:
         rules += NOTES_RULES
@@ -209,7 +279,7 @@ def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None
     else:
         say_pack = None
     logp = os.path.join(RUNS, rid + ".jsonl")
-    log = open(logp, "w")
+    log = open(logp, "w", encoding="utf-8")
     say = progress or (lambda s: None)
     if say_pack:
         say(say_pack)
@@ -246,13 +316,24 @@ def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None
             stat, diff = snap_diff(snap)
             res.update(snapshot=str(snap), files_changed=tools.changed, diffstat=stat, diff=diff,
                        incomplete=kind != "final")
-            open(os.path.join(RUNS, rid + ".diff"), "w").write(diff)
+            open(os.path.join(RUNS, rid + ".diff"), "w", encoding="utf-8").write(diff)
         log.write(json.dumps({"end": res}) + "\n")
         log.close()
+        try:    # one summary line per job; never let logging break a job
+            m = _re.search(r"(\d+) insertion", res.get("diffstat") or ""), _re.search(r"(\d+) deletion", res.get("diffstat") or "")
+            lines = sum(int(x.group(1)) for x in m if x)
+            with open(RUNS_SUMMARY, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"id": rid, "date": _time.strftime("%Y-%m-%d %H:%M"), "task": " ".join((str(task or "").strip() or js["goal"] or "").split())[:120],
+                                    "mode": mode, "model": model, "max_turns": max_turns, "turns_used": turn,
+                                    "result": kind, "checks_run": stats["checks"], "bad_replies": stats["bad_replies"],
+                                    "tool_errors": stats["tool_errors"], "files_changed": len(tools.changed or []),
+                                    "lines_changed": lines, "seconds": res["seconds"]}) + "\n")
+        except Exception:
+            pass
         return res
 
-    errors_in_row, pushed_back = 0, False
-    pad, stall, seen_results = {"plan": "", "facts": [], "done": [], "questions": []}, 0, set()
+    errors_in_row, fix_tries, last_sig, failed_checks = 0, 0, None, 0
+    pad, stall, seen_results = {"plan": "", "facts": [], "done": [], "questions": [], "tries": []}, 0, set()
     stall_msg = "\n<NOTE>%d steps in a row added nothing new; the job stops at %d.</NOTE>" % (STALL_STOP - 1, STALL_STOP)
 
     def stalled(progress):
@@ -325,17 +406,26 @@ def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None
             continue
         if "final" in act or "blocked" in act:
             kind = "final" if "final" in act else "blocked"
-            if (kind == "final" and tools.checker and tools.changed and not pushed_back and left > 0
+            if (kind == "final" and tools.checker and tools.changed and fix_tries < MAX_FIX_TRIES and left > 0
                     and not (tools.checker.last and tools.checker.last[0] == tools.changes and tools.checker.last[1])):
                 r = tools.checker.run(None, tools.changes)
                 stats["checks"] += 1
                 if not r.get("ok"):
-                    pushed_back = True
-                    say("turn %d: final, but checks found problems: pushed back once (%.0fs)" % (turn, _time.time() - t1))
-                    hist.append({"turn": turn, "act": None, "calls": [], "raw": text[:300],
-                                 "err": "Not done yet: the checks found NEW problems after your changes. Fix them, "
-                                        "or give final again and say why each one is fine.\n" + r.get("report", r.get("error", ""))})
-                    continue
+                    report = r.get("report", r.get("error", ""))
+                    sig = _err_sig(report)
+                    if fix_tries + 1 < MAX_FIX_TRIES and sig != last_sig:
+                        fix_tries += 1
+                        last_sig = sig
+                        failed_checks += 1
+                        _record_try(pad, failed_checks, turn, tools.changed, report)
+                        _open_refs(ws, tools, report, turn)
+                        say("turn %d: final, but checks found problems: try %d of %d (%.0fs)" % (
+                            turn, fix_tries, MAX_FIX_TRIES, _time.time() - t1))
+                        hist.append({"turn": turn, "act": None, "calls": [], "raw": text[:300],
+                                     "err": "Not done yet: the checks found NEW problems after your changes. Fix them, "
+                                            "or give final again and say why each one is fine. Try %d of %d.\n%s" % (
+                                                fix_tries, MAX_FIX_TRIES, report)})
+                        continue
             say("turn %d: %s (%.0fs)" % (turn, kind, _time.time() - t1))
             return done(kind, str(act.get(kind)), turn, act.get("remember"))
         noted = 0
@@ -374,8 +464,13 @@ def agent(task, folder, model=None, max_turns=25, max_seconds=900, progress=None
         outs = [_to_ws(ws, tools, n, a, tools.run(n, a), turn) for n, a in calls]
         if any(n in WRITE_TOOLS for n, _a in calls):
             _mark_changes(ws, tools, calls, outs, turn)
-        else:   # marks show for one step: the one right after the edits
+        elif ws.marked and turn - ws.marked_turn >= 3:   # marks stay for up to 3 steps after the edit
             ws.marked = {}
+        for (n, _a), o in zip(calls, outs):
+            if n == "check" and isinstance(o, dict) and o.get("ok") is False:
+                failed_checks += 1
+                _record_try(pad, failed_checks, turn, tools.changed, o.get("report", ""))
+                _open_refs(ws, tools, o.get("report", ""), turn)
         stats["checks"] += sum(1 for n, _a in calls if n == "check")
         if len(calls) == 1:
             n, a = calls[0]

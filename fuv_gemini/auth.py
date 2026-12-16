@@ -1,6 +1,6 @@
 """Sign-in: the gcloud token, automatic sign-in when it has expired, and the 10 h renew/warning."""
 import json, os, subprocess, sys, urllib.error, urllib.request
-import re as _re, time as _time, uuid as _uuid
+import re as _re, threading as _threading, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import GCLOUD, GCLOUD_DIR, LOGIN_BROWSER, LOGIN_CONFIG
@@ -12,6 +12,12 @@ LOGIN_HINT = ('gcloud auth login --login-config="$env:APPDATA\\gcloud\\fuv-wif-l
               "gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json")
 LOGIN_WAIT = 300          # seconds to finish the sign-in in the browser
 LOGIN_AGE_RENEW = 10      # hours: renew before a job starts (FUV's login lasts about 12 h)
+TOKEN_TTL = 300           # seconds to reuse the access token in memory
+
+_TOKEN_LOCK = _threading.RLock()
+_TOKEN = ""
+_TOKEN_AT = 0.0
+_TOKEN_SIGNIN = 0
 
 
 def _print_token():
@@ -85,6 +91,7 @@ def auto_login(why):
     before = _signin_time()
     with _Lock(lock):
         if _signin_time() != before and _print_token():   # someone else signed in while we waited
+            clear_token()
             return True
         sys.stderr.write("fuv-gemini: %s; opening the FUV sign-in in your browser (waits %d s)...\n"
                          % (why, LOGIN_WAIT))
@@ -107,16 +114,64 @@ def auto_login(why):
         except (subprocess.TimeoutExpired, OSError) as e:
             sys.stderr.write("fuv-gemini: sign-in did not finish: %s\n" % e)
             return False
-        return r.returncode == 0
+        if r.returncode == 0:
+            clear_token()
+            return True
+        return False
+
+
+def clear_token(bad=None):
+    """Forget the remembered access token (if bad is given, only when it still matches bad)."""
+    global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN
+    with _TOKEN_LOCK:
+        if bad is None or _TOKEN == bad:
+            _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = "", 0.0, 0
+
+
+def _cached_token(signin):
+    if _TOKEN and (_time.monotonic() - _TOKEN_AT) < TOKEN_TTL and signin == _TOKEN_SIGNIN:
+        return _TOKEN
+    return ""
 
 
 def token():
-    t = _print_token()
-    if not t and auto_login("not signed in"):
+    global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN
+    with _TOKEN_LOCK:
+        signin = _signin_time()
+        t = _cached_token(signin)
+        if t:
+            return t
+        _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = "", 0.0, 0
         t = _print_token()
-    if not t:
-        raise RuntimeError("Not signed in. Run: " + LOGIN_HINT)
-    return t
+        if not t and auto_login("not signed in"):
+            signin = _signin_time()
+            t = _print_token()
+        if not t:
+            raise RuntimeError("Not signed in. Run: " + LOGIN_HINT)
+        _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = t, _time.monotonic(), signin
+        return t
+
+
+def prefetch_token():
+    """Fetch the access token in a daemon background thread; never signs in, prints, or raises."""
+    def _run():
+        global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN
+        try:
+            with _TOKEN_LOCK:
+                signin = _signin_time()
+                if _cached_token(signin):
+                    return
+                t = _print_token()
+                if t:
+                    _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = t, _time.monotonic(), signin
+        except Exception:
+            pass
+    try:
+        th = _threading.Thread(target=_run, daemon=True)
+        th.start()
+        return th
+    except Exception:
+        return None
 
 
 def _signin_time():

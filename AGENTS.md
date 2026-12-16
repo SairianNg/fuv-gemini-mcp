@@ -31,7 +31,8 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
    (Windows PowerShell: `gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"`)
    If the sign-in page opens in a browser they don't use, put `BROWSER=firefox ` (or their
    browser) in front of that command.
-4. Test: `fuv-gemini --models` (lists models) and `fuv-gemini "say hi in five words"`.
+4. Test: `fuv-gemini "say hi in five words"`. (Don't test with `--models`: many FUV accounts may not list
+   models, though questions and chat work.)
    - 401 / not signed in → step 3 again.
    - 403 → their account lacks access; they must ask the FUV Gemini Enterprise admin. Stop there.
 5. Register the MCP:

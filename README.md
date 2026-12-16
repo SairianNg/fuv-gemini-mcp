@@ -69,7 +69,6 @@ Linux/macOS command. To make that automatic sign-in use a particular browser, ad
 ### 3. Test
 
 ```bash
-fuv-gemini --models                 # lists the models you can use
 fuv-gemini "say hi in five words"
 ```
 
@@ -103,15 +102,36 @@ Restart the agent (or run `/mcp` in Claude Code). You should see 4 tools: `ask_f
 ## Using it
 
 - Quick question: ask your agent "ask FUV Gemini …", or `fuv-gemini "question"` in a terminal.
+- List models: `fuv-gemini --models` (some FUV accounts are not allowed to list models; questions and chat still work).
 - A job: your agent calls `gemini_agent` with a task and a folder. It returns a job id at once;
   `gemini_agent_result` shows progress and, at the end, the answer and the diff.
 - With `write: true` Gemini edits a git copy in `~/.cache/fuv-gemini/snap/<id>`; your files never
   change. Copy the parts you want after reading the diff. `fuv-gemini clean` deletes old copies.
 - `checks` (optional) let Gemini test its work: a page check opens the copy's page in a browser
   with the network blocked and reports new problems; a `probe` is your own JS behaviour test.
+  Canvas pages are also measured from a screenshot (blur, empty space, movement, colours), so Gemini
+  can catch visual problems it can't see. Someone should still look at the page at the end.
 - Jobs take minutes (each step is 10–70 s). Two run at a time; more wait in a queue.
 
 Full list of tools, commands and limits: [SPEC.md](SPEC.md).
+
+## Chat mode
+
+Run `fuv-gemini` with no arguments (or `fuv-gemini chat [--dir DIR] [--write] [-m MODEL]`) to open an
+interactive chat in your terminal. Each message runs an agent job with the recent conversation as
+context. Type `/write` or `/read` to switch modes (edits go to a throwaway copy; your real files are
+not changed), `/clear` to reset the conversation, `/help` for commands, or `exit` to quit. After a
+finished write job with changes, chat asks before applying the diff to your real files (`[y/N/d]`);
+for jobs run outside chat, use `fuv-gemini apply SNAPSHOT_ID [--dir DIR]`.
+
+## Running your code
+
+Write jobs can run your own test or build command (e.g. `pytest`, `npm test`) to check Gemini's edits:
+
+- In chat mode: type `/run pytest` (it asks for confirmation once per folder; `/run` shows the current command, `/run off` clears it).
+- For a single agent job: pass `--write --run "pytest"` to `fuv-gemini agent`.
+
+The command runs **unsandboxed** (with your normal user rights and network) inside a throwaway copy of the project with a 60-second time limit, so your real files are untouched. Use a command that finishes and exits: commands that wait for input or start a long-running server will time out.
 
 ## Sign-in trouble
 

@@ -103,7 +103,7 @@ Write-Host @'
 Next:
   1. Sign in with YOUR FUV account:
        gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"
-  2. Test:   fuv-gemini --models
+  2. Test:   fuv-gemini "say hi in five words"
   3. Add to Claude Code:
        claude mcp add --scope user fuv-gemini -- "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" --mcp
 '@

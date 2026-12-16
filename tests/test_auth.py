@@ -1,0 +1,225 @@
+import contextlib, io, json, os, sys, tempfile, threading, time, urllib.error, urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fuv_gemini.auth as auth
+import fuv_gemini.transport as transport
+
+fails = []
+
+
+def ok(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+class _FakeProc:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout, self.returncode = stdout, returncode
+
+
+class _FakeResp:
+    def __init__(self, payload):
+        self._buf = io.BytesIO(json.dumps(payload).encode())
+    def read(self, n=-1): return self._buf.read(n)
+    def read1(self, n=-1): return self._buf.read(n)
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+
+
+class _DummyLock:
+    def __init__(self, path): self.path = path
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+
+
+def _http_err(code, body="err"):
+    return urllib.error.HTTPError("https://example.invalid", code, "HTTP %d" % code, {}, io.BytesIO(body.encode()))
+
+
+# Isolate from real gcloud, real credentials.db, and real network.
+_TMP = tempfile.TemporaryDirectory()
+_CRED = os.path.join(_TMP.name, "credentials.db")
+open(_CRED, "wb").close()
+os.utime(_CRED, (1000, 1000))
+auth.GCLOUD_DIR = _TMP.name
+auth._Lock = _DummyLock
+transport.URL = "https://example.invalid/v1/assistants/default:streamAssist"
+transport.PROJECT = "test-project"
+
+_orig_monotonic = time.monotonic
+_now = [1000.0]
+_gcloud_calls, _gcloud_tokens, _gcloud_hook = [], [], [None]
+
+
+def _fake_subproc_run(cmd, *a, **kw):
+    _gcloud_calls.append(list(cmd))
+    if _gcloud_hook[0] is not None:
+        return _gcloud_hook[0](cmd, *a, **kw)
+    if "print-access-token" in cmd:
+        tok = _gcloud_tokens.pop(0) if _gcloud_tokens else "tok-default"
+        if isinstance(tok, Exception):
+            raise tok
+        return _FakeProc("", 1) if tok is None else _FakeProc(tok + "\n", 0)
+    return _FakeProc("", 0)
+
+
+auth.subprocess.run = _fake_subproc_run
+
+
+def _reset(tokens=None, now=1000.0, hook=None, fake_clock=True):
+    auth.clear_token()
+    _gcloud_calls.clear()
+    _gcloud_tokens[:] = list(tokens or [])
+    _gcloud_hook[0] = hook
+    _now[0] = now
+    time.monotonic = (lambda: _now[0]) if fake_clock else _orig_monotonic
+    os.utime(_CRED, (1000, 1000))
+    os.environ["FUV_GEMINI_AUTO_LOGIN"] = "0"
+
+
+# 1. Reuse within TTL
+_reset(["t1", "t2"])
+a, b = auth.token(), auth.token()
+_now[0] += auth.TOKEN_TTL - 0.1
+c = auth.token()
+ok(a == "t1" and b == "t1" and c == "t1", "token reused within TTL")
+ok(len(_gcloud_calls) == 1, "gcloud called once within TTL")
+
+# 2. Expiry at/after TTL
+_now[0] += 0.2
+d = auth.token()
+ok(d == "t2" and len(_gcloud_calls) == 2, "expired token triggers fresh gcloud call")
+
+# 3. 401 then success (ask, _assist_raw, list_models)
+_reset(["stale-1", "fresh-1"])
+seen_auth = []
+
+
+def _urlopen_401_once(req, timeout=0):
+    seen_auth.append(req.get_header("Authorization"))
+    if len(seen_auth) == 1:
+        raise _http_err(401, '{"error":{"message":"expired"}}')
+    return _FakeResp([{"answer": {"state": "SUCCEEDED", "replies": [{"groundedContent": {"content": {"text": "hello"}}}]}}])
+
+
+urllib.request.urlopen = _urlopen_401_once
+out, _ = transport.ask("hi")
+ok(out == "hello", "ask succeeds after single 401 retry")
+ok(seen_auth == ["Bearer stale-1", "Bearer fresh-1"], "ask retries with refreshed token")
+ok(len(_gcloud_calls) == 2, "gcloud called twice on 401 recovery")
+ok(auth.token() == "fresh-1" and len(_gcloud_calls) == 2, "fresh token cached after 401 recovery")
+
+_reset(["stale-2", "fresh-2"])
+seen_auth.clear()
+txt, state, _ = transport._assist_raw("hi", "pro")
+ok(txt == "hello" and state == "SUCCEEDED", "_assist_raw succeeds after single 401 retry")
+ok(seen_auth == ["Bearer stale-2", "Bearer fresh-2"], "_assist_raw retries with refreshed token")
+
+_reset(["stale-3", "fresh-3"])
+seen_auth.clear()
+
+
+def _urlopen_models_401(req, timeout=0):
+    seen_auth.append(req.get_header("Authorization"))
+    if len(seen_auth) == 1:
+        raise _http_err(401, "unauthorized")
+    return _FakeResp({"modelConfigs": {"gemini-2.5-pro": "MODEL_ENABLED"}})
+
+
+urllib.request.urlopen = _urlopen_models_401
+with contextlib.redirect_stdout(io.StringIO()):
+    transport.list_models()
+ok(seen_auth == ["Bearer stale-3", "Bearer fresh-3"], "list_models retries once on 401")
+
+# 4. 401 twice -> error, no third try
+_reset(["bad-1", "bad-2", "unused-3"])
+seen_auth.clear()
+
+
+def _urlopen_always_401(req, timeout=0):
+    seen_auth.append(req.get_header("Authorization"))
+    raise _http_err(401, '{"error":{"message":"still bad"}}')
+
+
+urllib.request.urlopen = _urlopen_always_401
+for fn, label in [(lambda: transport.ask("hi"), "ask"), (lambda: transport._assist_raw("hi", "pro"), "_assist_raw")]:
+    _reset(["bad-1", "bad-2", "unused-3"])
+    seen_auth.clear()
+    err_msg = ""
+    try:
+        fn()
+    except RuntimeError as e:
+        err_msg = str(e)
+    ok("HTTP 401" in err_msg, label + " raises HTTP 401 after second 401")
+    ok(len(seen_auth) == 2 and len(_gcloud_calls) == 2, label + " retries 401 at most once")
+
+# 5. New sign-in forgets cached token (credentials.db mtime change AND auto_login success)
+_reset(["before-db", "after-db"])
+ok(auth.token() == "before-db", "initial token fetched before credentials.db change")
+os.utime(_CRED, (2000, 2000))
+ok(auth.token() == "after-db" and len(_gcloud_calls) == 2, "credentials.db change invalidates cached token")
+
+_reset(["before-login", "after-login"])
+ok(auth.token() == "before-login", "initial token fetched before auto_login")
+os.environ["FUV_GEMINI_AUTO_LOGIN"] = "1"
+old_desktop = auth._desktop_env
+auth._desktop_env = lambda: {"DISPLAY": ":0"}
+with contextlib.redirect_stderr(io.StringIO()):
+    logged_in = auth.auto_login("test renew")
+auth._desktop_env = old_desktop
+ok(logged_in is True, "auto_login succeeds with fake gcloud")
+ok(auth.token() == "after-login", "auto_login success invalidates cached token")
+
+# 6. Two threads call token() at once -> only one gcloud call
+_reset(fake_clock=False)
+entered, release, concurrent_calls, results = threading.Event(), threading.Event(), [0], []
+
+
+def _slow_gcloud(cmd, *a, **kw):
+    concurrent_calls[0] += 1
+    entered.set()
+    release.wait(timeout=2.0)
+    return _FakeProc("shared-tok\n", 0)
+
+
+_gcloud_hook[0] = _slow_gcloud
+t1 = threading.Thread(target=lambda: results.append(auth.token()))
+t2 = threading.Thread(target=lambda: results.append(auth.token()))
+t1.start()
+entered.wait(timeout=2.0)
+t2.start()
+time.sleep(0.05)
+release.set()
+t1.join(timeout=2.0)
+t2.join(timeout=2.0)
+ok(results == ["shared-tok", "shared-tok"], "both threads receive the same token")
+ok(concurrent_calls[0] == 1, "two concurrent threads invoke gcloud only once")
+
+# 7. prefetch_token: daemon thread warms cache, and fails quietly without browser/print/raise
+_reset(["prefetched-tok"], fake_clock=False)
+th = auth.prefetch_token()
+ok(th is not None and th.daemon, "prefetch_token uses a daemon thread")
+th.join(timeout=2.0)
+ok(auth.token() == "prefetched-tok" and len(_gcloud_calls) == 1, "prefetch_token warms cache for token()")
+
+auto_login_called = [0]
+old_auto_login = auth.auto_login
+auth.auto_login = lambda why: (auto_login_called.__setitem__(0, auto_login_called[0] + 1) or False)
+for fail_val, label in [(None, "gcloud non-zero"), (OSError("no gcloud"), "gcloud OSError")]:
+    _reset([fail_val], fake_clock=False)
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        th = auth.prefetch_token()
+        if th:
+            th.join(timeout=2.0)
+    ok(auto_login_called[0] == 0, "prefetch never calls auto_login on " + label)
+    ok(out_buf.getvalue() == "" and err_buf.getvalue() == "", "prefetch prints nothing on " + label)
+auth.auto_login = old_auto_login
+time.monotonic = _orig_monotonic
+
+_TMP.cleanup()
+if fails:
+    print("FAILED: %d" % len(fails))
+    sys.exit(1)
+print("ALL PASSED")

@@ -8,14 +8,25 @@ from .config import DENY, SNAPS
 
 def _git(d, *a):
     return subprocess.run(["git", "-C", str(d), "-c", "user.name=fuv-gemini", "-c", "user.email=agent@localhost"]
-                          + list(a), capture_output=True, text=True, check=True).stdout
+                          + list(a), capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
+
+
+def repo_root(repo):
+    """The git project `repo` is in, or a message a person can act on."""
+    try:
+        return _Path(_git(repo, "rev-parse", "--show-toplevel").strip())
+    except subprocess.CalledProcessError as e:
+        if "not a git repository" not in (e.stderr or ""):
+            raise RuntimeError("git can't read %s: %s" % (repo, " ".join((e.stderr or "").split())[:300]))
+        raise ValueError("write jobs need a folder that uses git (to make a safe copy and show what changed), "
+                         "and %s doesn't. Open that folder and run: git init" % _Path(repo).resolve())
 
 
 def snapshot(repo, rid):
     """Throwaway copy of `repo`: a local clone of HEAD (remote removed) + the uncommitted files,
     minus secrets/data, then a baseline commit. Returns the snapshot path."""
     import shutil
-    repo = _Path(_git(repo, "rev-parse", "--show-toplevel").strip())
+    repo = repo_root(repo)
     snap = _Path(SNAPS) / rid
     snap.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "-q", "--local", str(repo), str(snap)], check=True, capture_output=True)
@@ -53,6 +64,10 @@ def snap_clean(which):
     for n in names:
         d = _Path(SNAPS) / os.path.basename(n)
         if d.is_dir():
+            if os.name == "nt":   # git's object files are read-only, and Windows won't delete those
+                for top, _, files in os.walk(d):
+                    for f in files:
+                        os.chmod(os.path.join(top, f), 0o600)
             shutil.rmtree(d)
             print("removed", d)
 
