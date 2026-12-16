@@ -99,6 +99,46 @@ args = ["--mcp"]
 Restart the agent (or run `/mcp` in Claude Code). You should see 4 tools: `ask_fuv_gemini`,
 `gemini_agent`, `gemini_agent_result`, `gemini_notes`.
 
+### OpenCode: use Gemini as the model
+
+`fuv-gemini serve` makes FUV's Gemini look like a local model (the way Ollama does). Leave it running in
+its own terminal:
+
+```bash
+fuv-gemini serve
+```
+
+Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.json` for every project:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "fuv/neon",
+  "provider": {
+    "fuv": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "FUV Gemini",
+      "options": { "baseURL": "http://127.0.0.1:8799/v1" },
+      "models": {
+        "neon": { "name": "Neon", "limit": { "context": 200000, "output": 32000 } },
+        "carbon": { "name": "Carbon", "limit": { "context": 200000, "output": 32000 } },
+        "argon": { "name": "Argon", "limit": { "context": 200000, "output": 32000 } },
+        "hydrogen": { "name": "Hydrogen", "limit": { "context": 200000, "output": 32000 } }
+      }
+    }
+  }
+}
+```
+
+Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and 2.5.
+
+- OpenCode edits your **real files** and runs commands itself, under its own permission settings. This is
+  not the throwaway copy that `fuv-gemini agent --write` uses.
+- Each step is one question to Gemini and takes roughly 10 to 80 seconds. The answer arrives all at once.
+- What OpenCode reads (your files, command output) is sent to FUV's Gemini.
+- Text only: pictures are left out, and so is OpenCode's skills list.
+- The server answers programs on your own computer only. It uses your FUV licence.
+
 ## Using it
 
 - Quick question: ask your agent "ask FUV Gemini …", or `fuv-gemini "question"` in a terminal.

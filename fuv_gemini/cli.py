@@ -8,6 +8,7 @@ from .transport import ask, list_models
 from .snapshot import snap_clean
 from .apply import apply_diff, diff_of
 from .loop import agent
+from .serve import PORT, serve
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from .auth import renew_if_old
 from .batch import batch
@@ -215,6 +216,19 @@ def main():
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini agent: %s" % (" ".join(str(e).split()) or type(e).__name__))
+    if args[:1] == ["serve"]:
+        args.pop(0)
+        port = PORT
+        try:
+            if args[:1] == ["--port"] and len(args) == 2:
+                port = int(args[1])
+            elif args:
+                raise ValueError("usage: fuv-gemini serve [--port %d]" % PORT)
+            return serve(port)
+        except Exception as e:
+            if os.environ.get("FUV_DEBUG"):
+                raise
+            sys.exit("fuv-gemini serve: %s" % (" ".join(str(e).split()) or type(e).__name__))
     web = cont = False
     model = None
     while args and args[0].startswith("-"):
