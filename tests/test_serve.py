@@ -39,6 +39,19 @@ def ask(*rs, messages=USER, tools=TOOLS, **kw):
     st, raw = call(dict({"model": "neon", "messages": messages, "tools": tools}, **kw))
     return st, json.loads(raw)
 
+N = S.CARBON_NOTE
+text = lambda r: r["choices"][0]["message"]["content"] or ""
+first = text(ask("done", model="carbon")[1])
+ok(N in first and first.endswith("done"), "carbon: the first answer says it is not for daily use")
+again = USER + [{"role": "assistant", "content": first}, {"role": "user", "content": "more"}]
+ok(text(ask("done", model="carbon", messages=again)[1]) == "done", "carbon: said once per chat")
+ok(text(ask("done")[1]) == "done", "carbon note: not on neon")
+r = ask(json.dumps({"tools": [{"tool": "read", "args": {"filePath": "a"}}]}), model="carbon")[1]
+ok(N not in text(r) and r["choices"][0]["finish_reason"] == "tool_calls", "carbon note: not on tool steps")
+from fuv_gemini.config import carbon_note
+ok(carbon_note("gemini-4-carbon", "x") and carbon_note(None, "gemini-4-carbon") and not carbon_note("neon", "gemini-4-carbon"),
+   "carbon note: by alias, full id and default, not for neon")
+
 W = {"tool": "write", "args": {"filePath": "a.txt", "content": 'say "hi"\n'}}
 st, r = ask(json.dumps({"tools": [W]}))
 m = r["choices"][0]

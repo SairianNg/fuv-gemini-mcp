@@ -3,7 +3,7 @@ import json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import STATE, DEFAULT_TURNS, SNAPS
+from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, SNAPS, STATE, carbon_note
 from .transport import ask, list_models
 from .snapshot import snap_clean
 from .apply import apply_diff, diff_of
@@ -130,6 +130,8 @@ def _agent_cmd(args):
             task = None   # the goal already says all of it
     elif write:
         spec.setdefault("done_when", TEXT_DONE_WHEN)
+    if carbon_note(model, AGENT_MODEL):
+        print(carbon_note(model, AGENT_MODEL), file=sys.stderr)
     renew_if_old()   # long jobs: sign in again before, not mid-job
     r = agent(task, folder, model, turns, progress=lambda s: print("  " + s, file=sys.stderr, flush=True),
               write=write, web=web, multi=multi, notes=notes,
@@ -298,6 +300,8 @@ def main():
     if not q.strip():
         print(sys.modules[__package__].__doc__)
         return
+    if carbon_note(model, DEFAULT_MODEL):
+        print(carbon_note(model, DEFAULT_MODEL), file=sys.stderr)
     session = open(STATE, encoding="utf-8").read().strip() if cont and os.path.exists(STATE) else None
     try:
         out, sess = ask(q, session, web, model)

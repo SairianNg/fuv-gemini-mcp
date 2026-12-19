@@ -4,6 +4,7 @@ from . import config
 from .apply import apply_diff
 from .auth import prefetch_token, renew_if_old
 from .checks import run_check
+from .config import AGENT_MODEL, carbon_note
 from .jobspec import spec_from_text
 from .loop import agent
 
@@ -132,6 +133,8 @@ def chat(folder=".", write=False, model=None):
     run_cmd = _load_run_cmds().get(folder_key)
     print("fuv-gemini chat (%s mode, dir=%s). Type /help for commands, exit to quit." % (
         "write" if write else "read", folder))
+    if carbon_note(model, AGENT_MODEL):
+        print(carbon_note(model, AGENT_MODEL))
     if run_cmd:
         print("run command: %s (/run off to stop)" % run_cmd)
     while True:

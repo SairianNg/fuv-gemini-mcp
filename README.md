@@ -130,7 +130,7 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
       "models": {
         "neon": { "name": "Neon", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "carbon": { "name": "Carbon", "limit": { "context": 250000, "output": 32000 },
+        "carbon": { "name": "Carbon (not for daily use)", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
         "argon": { "name": "Argon", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
@@ -141,6 +141,8 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
   }
 }
 ```
+
+**Carbon is not meant for daily use.** Use Neon for everyday work; fuv-gemini reminds you when you run Carbon.
 
 Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and 2.5.
 

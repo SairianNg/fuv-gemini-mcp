@@ -7,7 +7,7 @@ your own Gemini Enterprise licence. Sign in once with:
 Terminal:  fuv-gemini "question"            new chat
            fuv-gemini -c "follow-up"         continue the last chat
            fuv-gemini --web "question"       also search the web
-           fuv-gemini -m neon "question"      pick a model (default carbon)
+           fuv-gemini -m argon "question"     pick a model (default neon)
            fuv-gemini --models                list the models FUV has switched on
 Chat:      fuv-gemini [chat [--dir DIR] [--write] [-m MODEL]]   interactive agent chat
 Batch:     fuv-gemini batch JOBS.jsonl [--parallel 2] [--out DIR]   (one {"id","task","dir"} per line)

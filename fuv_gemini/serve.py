@@ -7,6 +7,7 @@ import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import ocfg, pictures, transport
 from .auth import prefetch_token
+from .config import CARBON_NOTE, is_carbon
 from .parse import _parse
 
 PORT = 8799
@@ -269,6 +270,15 @@ def answer(body):
     raise RuntimeError("Gemini's reply could not be used after %d tries: %s" % (TRIES, why))
 
 
+def with_note(body, ok):
+    """Tell people once per chat, above a finished answer, that Carbon is not for daily use."""
+    if not is_carbon(body["model"]) or ok[1] or not ok[2]:      # other model, a tool step, or no Gemini reply in it
+        return ok
+    if any(m.get("role") == "assistant" and CARBON_NOTE in _text(m.get("content"), attachments=False) for m in body["messages"]):
+        return ok
+    return ("\u26a0 %s (/models in OpenCode).\n\n%s" % (CARBON_NOTE, ok[0]),) + tuple(ok[1:])
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     _body_read = False     # one request per connection, so this never needs resetting
@@ -349,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def work():
             try:
-                box["ok"] = answer(body)
+                box["ok"] = with_note(body, answer(body))
             except Exception as e:
                 box["err"] = " ".join(str(e).split()) or type(e).__name__
                 if "PROMPT_TOO_LARGE" in box["err"]:      # these words make OpenCode shorten the chat and go on
@@ -443,6 +453,7 @@ def serve(port=PORT):
               % (", ".join(models), ocfg.NEW_CONTEXT, path, backup), flush=True)
     print("fuv-gemini serve: http://127.0.0.1:%d/v1  models: %s\nLeave this window open. Ctrl+C stops it."
           % (srv.server_address[1], ", ".join(MODELS)), flush=True)
+    print("note: %s." % CARBON_NOTE, flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

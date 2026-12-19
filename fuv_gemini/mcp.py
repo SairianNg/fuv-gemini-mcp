@@ -24,7 +24,7 @@ TOOL = {
         "question": {"type": "string"},
         "session": {"type": "string", "description": "session id from an earlier answer, to continue"},
         "web": {"type": "boolean", "description": "also ground on web search"},
-        "model": {"type": "string", "description": "optional: carbon (default, flagship Gemini 4), neon, hydrogen (fast), argon, flash, or a full model id"},
+        "model": {"type": "string", "description": "optional: neon (default), hydrogen (fast), argon, flash, carbon (not meant for daily use: tell the user before picking it), or a full model id"},
     }, "required": ["question"]},
 }
 AGENT_TOOL = {
@@ -51,7 +51,7 @@ AGENT_TOOL = {
         "dir": {"type": "string", "description": "absolute path of the folder it works in (must be in a git repo for write)"},
         "write": {"type": "boolean", "description": "allow edits in a throwaway copy (default false)"},
         "web": {"type": "boolean", "description": "add web_search for research (default false)"},
-        "model": {"type": "string", "description": "neon (default, careful), argon (faster), hydrogen, carbon (slow)"},
+        "model": {"type": "string", "description": "neon (default, careful), argon (faster), hydrogen, carbon (slow, not meant for daily use: tell the user before picking it)"},
         "max_turns": {"type": "integer", "description": "default 40"},
         "notes": {"type": "string", "description": "notes file name(s), comma-separated, max 3 (see gemini_notes), "
                   "shown to Gemini on every step; 'general' is always added if it exists. The result then has "

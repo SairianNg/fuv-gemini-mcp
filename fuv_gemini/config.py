@@ -38,10 +38,22 @@ NO_SETTINGS = ("No FUV settings yet. Get fuv-settings.json from the person who s
 
 
 # Gemini 4: carbon = flagship, neon = middle, hydrogen = fast everyday, argon = efficient reasoning.
-DEFAULT_MODEL = os.environ.get("FUV_GEMINI_MODEL", "gemini-4-carbon")
+DEFAULT_MODEL = os.environ.get("FUV_GEMINI_MODEL", "gemini-4-neon")
 ALIASES = {"carbon": "gemini-4-carbon", "neon": "gemini-4-neon", "hydrogen": "gemini-4-hydrogen",
            "argon": "gemini-4-argon", "flash": "gemini-3.5-flash", "auto": ""}
 AGENT_MODEL = os.environ.get("FUV_GEMINI_AGENT_MODEL", "gemini-4-neon")
+CARBON_NOTE = "Carbon is not meant for daily use, so please don't use it for everyday work. Pick Neon instead"
+
+
+def is_carbon(model):
+    return ALIASES.get(model, model) == ALIASES["carbon"]
+
+
+def carbon_note(model, default, how="-m neon"):
+    """The line that tells people not to use Carbon day to day, or "" for any other model. None means `default`."""
+    return "note: %s (%s)." % (CARBON_NOTE, how) if is_carbon(default if model is None else model) else ""
+
+
 RUNS = os.path.expanduser("~/.cache/fuv-gemini/runs")
 # One summary line per finished job (turns used, result, files/lines changed): the data for setting limits.
 RUNS_SUMMARY = os.path.expanduser("~/.cache/fuv-gemini/runs.jsonl")
