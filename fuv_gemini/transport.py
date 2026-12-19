@@ -1,11 +1,45 @@
 """Talking to Gemini Enterprise: streamAssist requests, stream parsing, redaction, ask()."""
-import json, os, subprocess, sys, urllib.error, urllib.request
+import http.client, json, os, socket, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import ALIASES, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
+from .config import ALIASES, CONNECT_TIMEOUT, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
 from . import auth as _auth
 from .parse import _DEC
+
+
+class _ConnectFirst:
+    """Reach the server within CONNECT_TIMEOUT, then wait up to the request's own timeout for the reply:
+    a dead network fails in seconds, while Gemini still gets minutes to think before its first word."""
+    def connect(self):
+        wait, self.timeout = self.timeout, CONNECT_TIMEOUT
+        try:
+            super().connect()
+        finally:
+            self.timeout = wait
+        if isinstance(wait, (int, float)):
+            self.sock.settimeout(wait)
+
+
+class _HTTPConn(_ConnectFirst, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConn(_ConnectFirst, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConn, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConn, req, context=self._context)
+
+
+_open = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open
 
 
 def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
@@ -17,7 +51,7 @@ def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
         hdrs["x-goog-user-project"] = PROJECT
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _open(req, timeout=timeout) as r:
                 return read(r)
         except urllib.error.HTTPError as e:
             if e.code == 401 and not retried:
@@ -193,12 +227,17 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                 _time.sleep(10 * (attempt + 1))
                 continue
             raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead) as e:
+            if attempt < tries - 1:
+                _time.sleep(10 * (attempt + 1))
+                continue
+            raise RuntimeError("network error after %d tries: %s" % (tries, e))
     return [chunks] if isinstance(chunks, dict) else chunks
 
 
-def look(prompt):
-    """One sessionless neon request (<= 150s) to paint and describe a shrunk picture; returns text or None."""
-    chunks = _assist_chunks(prompt, "neon", timeout=150, tries=1)
+def look(prompt, timeout=150):
+    """One sessionless neon request to paint and describe a shrunk picture; returns text or None."""
+    chunks = _assist_chunks(prompt, "neon", timeout=timeout, tries=1)
     text, painted, skipped = [], False, False
     for ch in chunks:
         a = ch.get("answer", {})

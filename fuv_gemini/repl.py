@@ -200,7 +200,7 @@ def chat(folder=".", write=False, model=None):
                 spec = spec_from_text(msg)
             waiter.start()
             renew_if_old()
-            r = agent(task, folder, model=model, write=write, multi=True, progress=waiter.step, spec=spec,
+            r = agent(task, folder, model=model, write=write, multi=True, pack="auto", progress=waiter.step, spec=spec,
                       run_cmd=run_cmd if write else None)
         except KeyboardInterrupt:
             waiter.stop()

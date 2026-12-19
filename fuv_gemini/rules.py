@@ -30,9 +30,11 @@ CHECK_RULES = """
 CHECKS: this job has fixed checks the harness runs for you on your copy (you cannot choose commands):
 %s
   {"tool": "check", "args": {"name": "NAME"}}   (or no name = all; max %d calls; output shows only NEW
-  problems compared with the files before your changes). Run a check after your changes, before final.
-  When you give final, the checks run again; if they still fail you get the error back and can fix it,
-  up to %d tries in total.
+  problems compared with the files before your changes).
+  Giving final runs the checks for you: if they pass, the job ends; if they fail, you get the error back
+  and can fix it, up to %d tries in total. So once your edits are done, give final straight away; a check
+  call right before final only adds a step. Call check yourself only to see results mid-way, before more
+  edits, or to read a canvas page's "picture" line (below) before you finish.
   You cannot see pages. For pages with a big canvas the report has a "picture" line measured from a
   screenshot: edge width (1-3 px crisp, 10+ px blurry), how much is empty, movement, colours, and a
   coarse map. Before final, compare them with what the task wants it to look like and fix what is

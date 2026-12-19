@@ -61,6 +61,16 @@ WORKSPACE_BUDGET = 1000000  # chars of open file views per prompt; the least rec
 # answered 5/5 recall questions in 51 s; Google's cap is 800,000 tokens per chat.
 PACK_EXT = (".py", ".js", ".mjs", ".ts", ".css", ".html", ".md", ".json", ".yaml", ".yml", ".txt", ".toml", ".sh", ".sql")
 PACK_FILE_MAX = 200000  # chars; a bigger file in a packed folder is skipped (minified/vendor/data)
+# pack="auto": open the whole folder before turn 1 when it fits under this share of WORKSPACE_BUDGET.
+# 18 Dec 2026 edge test (35-91% full): read jobs took 1 turn and 31-44 s up front vs 4 turns and 76-88 s
+# searching, at every size up to 89%. Write jobs tied up to 45%, but at 85-89% up front was slower
+# (76-87 s vs 52-61 s) because each turn resends the whole folder.
+# 19 Dec 2026 middle test (55/65/75%, 5 write jobs each way): tied on time (47-52 s), all passed, up front
+# used 2 requests vs 3. So write jobs pack up to 75%. Over the limit: grouped search.
+AUTO_PACK_READ = 0.9
+AUTO_PACK_WRITE = 0.75
+PACK_SCAN_MAX = 20000  # files looked at before pack="auto" gives up on a folder (a home folder, a huge repo)
+CONNECT_TIMEOUT = 10   # seconds to reach Google (connect + TLS); waiting for Gemini's reply keeps its own longer timeout
 RECENT_STEPS = 3          # past steps shown in full; older ones are one ledger line each
 NOTE_MAX = 2000        # max chars of the agent's pinned <YOUR_NOTES>
 MAX_CHECKS = 4         # check calls per job (the automatic one at the end is extra)

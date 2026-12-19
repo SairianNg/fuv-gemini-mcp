@@ -2,7 +2,7 @@
 
 Uses your FUV Microsoft sign-in through gcloud (workforce identity), so it runs on
 your own Gemini Enterprise licence. Sign in once with:
-  gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
+  fuv-gemini login
 
 Terminal:  fuv-gemini "question"            new chat
            fuv-gemini -c "follow-up"         continue the last chat
@@ -16,10 +16,14 @@ Write:     fuv-gemini agent --write --dir DIR "task"   (edits a throwaway copy; 
 Apply:     fuv-gemini apply SNAPSHOT_ID [--dir DIR]    (apply a write job's snapshot to your real files)
 Clean:     fuv-gemini clean [SNAPSHOT_ID|--all]
 Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 40] "task"   (read-only)
+           the folder is opened whole up front when it fits, else read as needed; --no-pack or --pack PATH
+           to choose. Up to 4 reads per step; --one-read for one.
 Serve:     fuv-gemini serve [--port 8799]    local model server for OpenCode (neon, carbon, argon, hydrogen)
+Login:     fuv-gemini login                  sign in to your FUV account in the browser
+Doctor:    fuv-gemini doctor [--port 8799]   check settings, sign-in, Google, serve and editor configs
 MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
 """
-from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, mcp, apply, repl, vision, pictures, serve, cli
+from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, mcp, apply, repl, vision, pictures, serve, doctor, cli
 from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
 from .auth import login_warning, token
 from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _red, _resolve, ask, list_models, look

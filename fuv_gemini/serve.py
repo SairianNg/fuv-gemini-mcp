@@ -5,7 +5,7 @@ reply back into text or tool calls. OpenCode runs the tools itself, with its own
 Only this computer can connect, and web pages are refused: the server spends your FUV licence."""
 import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import pictures, transport
+from . import ocfg, pictures, transport
 from .auth import prefetch_token
 from .parse import _parse
 
@@ -145,6 +145,82 @@ def _title(messages):
     return (words[:47] + "...") if len(words) > 50 else (words or "New chat")
 
 
+AUTO_CONTINUE = "Continue if you have next steps, or stop and ask for clarification"
+ALREADY_DONE = "Nothing more to do: my answer is above."
+
+
+def _after_final(messages):
+    """True when OpenCode shortened the chat right after a final answer and sent its automatic "Continue":
+    the work is finished, so answering it again would only make Gemini redo it (and shorten again)."""
+    if len(messages) < 2 or messages[-1].get("role") != "user" or messages[-2].get("role") != "assistant":
+        return False
+    if AUTO_CONTINUE not in _text(messages[-1].get("content"), attachments=False):
+        return False
+    last = messages[-2]
+    return not last.get("tool_calls") and bool(_text(last.get("content"), attachments=False).strip())
+
+
+ZOOM = "zoom_picture"
+ZOOM_ROUNDS = 3        # times Gemini may ask for closer looks before one reply
+ZOOM_TOOL = {"description":
+             "Get a sharp look at one part of a picture the user attached. Its result appears as <PICTURE_ZOOM> in the "
+             "picture's note. Takes 1-3 minutes, so use it only when the answer depends on a detail that the note does not "
+             "settle: a small mark or defect, the shape of a part, a colour, or words that were misread. Pick the smallest "
+             "area that holds it. At most 2 per reply. If neither the note nor the user says where to look, ask the user instead of searching.",
+             "parameters": {"type": "object", "required": ["picture", "area"], "properties": {
+                 "picture": {"type": "string", "description": "the id in the picture's note"},
+                 "area": {"type": "array", "items": {"type": "number"},
+                          "description": "[left, top, right, bottom] in percent of the picture, from its top left corner"},
+                 "question": {"type": "string", "description": "what to find out, in one sentence"}}}}
+
+
+def _has_picture(messages):
+    def is_one(p):
+        f = p.get("file")
+        return p.get("type") == "image_url" or (isinstance(f, dict) and str(f.get("file_data") or "").startswith("data:image/"))
+    return any(isinstance(p, dict) and is_one(p) for m in messages
+               if isinstance(m.get("content"), list) for p in m["content"])
+
+
+def _zoom(calls):
+    """Take the closer looks Gemini asked for, side by side. ValueError if a request can't be used, or nothing new came of it."""
+    errs, new = [], []
+    if len(calls) > 2:
+        raise ValueError("%s: at most 2 per reply" % ZOOM)
+    for a in calls:         # check them all first: a look takes over a minute
+        try:
+            pictures.zoom_args(a.get("picture"), a.get("area"))
+        except ValueError as e:
+            raise ValueError("%s: %s" % (ZOOM, e))
+    def run(a):
+        try:
+            new.append(pictures.zoom(a.get("picture"), a.get("area"), a.get("question")))
+        except ValueError as e:
+            errs.append(str(e))
+    ths = [threading.Thread(target=run, args=(a,), daemon=True) for a in calls]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    if errs:
+        raise ValueError("%s: %s" % (ZOOM, errs[0]))
+    if not any(new):
+        raise ValueError("%s: the picture's note already has the result of that look; use it" % ZOOM)
+
+
+def _friendly(err):
+    """Turn a failure from answer() into a readable assistant reply, or None to keep it as an error."""
+    if "PROMPT_TOO_LARGE" in err or err == "prompt is too long for this model":
+        return None
+    if err.startswith("network error"):
+        return "\u26a0 fuv-gemini can't reach Google right now. Check your internet connection, then send your message again."
+    if err.startswith("Not signed in") or re.match(r"HTTP 401\b", err):
+        return "\u26a0 You're signed out of FUV. Run `fuv-gemini login` in a terminal, sign in in the browser, then send your message again."
+    if "saved memories" in err:
+        return "\u26a0 " + err
+    return "\u26a0 fuv-gemini hit a problem: %s. If it keeps happening, run `fuv-gemini doctor` in a terminal." % err
+
+
 def answer(body):
     """One chat request -> (message, calls, prompt length, reply length)."""
     messages = body["messages"]
@@ -155,8 +231,13 @@ def answer(body):
         title = _title(messages)
         if title:
             return title, [], 0, 0
-    prompt, why = build_prompt(messages, tools), ""
-    for _ in range(TRIES):
+    elif _after_final(messages):
+        return ALREADY_DONE, [], 0, 0
+    zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
+    offered = dict(tools, **{ZOOM: ZOOM_TOOL}) if zooms else tools
+    prompt, why, tries = build_prompt(messages, offered), "", 0
+    while tries < TRIES:
+        tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
         with _SLOTS:
             text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
@@ -168,7 +249,20 @@ def answer(body):
             why = "it was empty (state %s)" % state
             continue
         try:
-            msg, calls = read_reply(text, tools)
+            msg, calls = read_reply(text, offered)
+            looks = [a for n, a in calls if n == ZOOM] if zooms else []
+            if looks:       # ours to run: take the looks, then ask again with them in the picture's note
+                try:
+                    _zoom(looks)
+                    zooms, why, tries = zooms - 1, "", tries - 1
+                except ValueError as e:     # counts as a failed try; the last one left is for the answer
+                    why = str(e)
+                    if tries >= TRIES - 1:
+                        zooms, tries, why = 0, TRIES - 1, why + ". Answer without %s" % ZOOM
+                if not zooms:
+                    offered = tools
+                prompt = build_prompt(messages, offered)
+                continue
             return msg, calls, len(ask), len(text)
         except ValueError as e:
             why = str(e)
@@ -281,12 +375,17 @@ class Handler(BaseHTTPRequestHandler):
     def _whole(self, body, th, box):
         th.join()
         if "err" in box:
-            return self._error(400 if "code" in box else 502, box["err"], box.get("code"))
-        msg, calls = {"role": "assistant", "content": box["ok"][0]}, self._calls(box["ok"])
+            friendly = None if "code" in box else _friendly(box["err"])
+            if friendly is None:
+                return self._error(400 if "code" in box else 502, box["err"], box.get("code"))
+            ok = (friendly, [], 0, len(friendly))
+        else:
+            ok = box["ok"]
+        msg, calls = {"role": "assistant", "content": ok[0]}, self._calls(ok)
         if calls:
             msg["tool_calls"] = calls
         self._json(200, {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion", "created": int(time.time()),
-                         "model": body["model"], "usage": self._usage(box["ok"]),
+                         "model": body["model"], "usage": self._usage(ok),
                          "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if calls else "stop"}]})
 
     def _stream(self, body, th, box):
@@ -310,13 +409,18 @@ class Handler(BaseHTTPRequestHandler):
             if th.is_alive():
                 send(": waiting for Gemini")
         if "err" in box:
-            send("data: " + json.dumps({"error": {"message": box["err"], "type": "fuv_gemini_error", "code": box.get("code")}}))
-            return send("data: [DONE]")
-        calls = self._calls(box["ok"])
-        chunk({"tool_calls": calls} if calls else {"content": box["ok"][0]})
+            friendly = None if "code" in box else _friendly(box["err"])
+            if friendly is None:
+                send("data: " + json.dumps({"error": {"message": box["err"], "type": "fuv_gemini_error", "code": box.get("code")}}))
+                return send("data: [DONE]")
+            ok = (friendly, [], 0, len(friendly))
+        else:
+            ok = box["ok"]
+        calls = self._calls(ok)
+        chunk({"tool_calls": calls} if calls else {"content": ok[0]})
         chunk({}, "tool_calls" if calls else "stop")
         if (body.get("stream_options") or {}).get("include_usage"):
-            send("data: " + json.dumps(dict(base, choices=[], usage=self._usage(box["ok"]))))
+            send("data: " + json.dumps(dict(base, choices=[], usage=self._usage(ok))))
         send("data: [DONE]")
 
 
@@ -334,6 +438,9 @@ def serve(port=PORT):
         raise RuntimeError("port %d is already in use (is another fuv-gemini serve running?). Try: fuv-gemini serve --port %d" % (port, port + 1))
     prefetch_token()
     pictures.clean()
+    for path, models, backup in ocfg.raise_limits(srv.server_address[1]):
+        print("Raised the context limit of %s to %d in %s, so OpenCode shortens the chat later (old file: %s)"
+              % (", ".join(models), ocfg.NEW_CONTEXT, path, backup), flush=True)
     print("fuv-gemini serve: http://127.0.0.1:%d/v1  models: %s\nLeave this window open. Ctrl+C stops it."
           % (srv.server_address[1], ", ".join(MODELS)), flush=True)
     try:

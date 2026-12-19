@@ -1,4 +1,5 @@
 """Vision encoding, shrinking, transport.look, and pictures.py look integration (offline)."""
+import math
 import base64, contextlib, io, json, os, re, shutil, struct, sys, tempfile, threading, time, zlib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import pictures as P, serve as S, transport as T, vision as V
@@ -171,6 +172,68 @@ try:
             f.write(b"\xff\xd8\xff\xe1" + struct.pack(">H", 8 + len(tiff)) + b"Exif\0\0" + tiff + b"\xff\xda")
         ok(V._orientation(p_jpg) == 6, "phone photo: orientation tag read (%s)" % ("little" if e == "<" else "big"))
 
+    # 4c. Close-ups: the area is cut from the right place for every orientation, at full sharpness
+    for o in range(1, 9):
+        raw = bytes(v for c in b"ABCDEF" for v in (c, c, c))
+        up, uw, uh = V._upright(raw, 3, 2, o)
+        good = True
+        for x in range(uw):
+            for y in range(uh):
+                cut = V._upright(*V._crop(raw, 3, 2, V._raw_box((x / uw + .01, y / uh + .01, (x + 1) / uw - .01, (y + 1) / uh - .01), o)), o)
+                good = good and cut == (up[(y * uw + x) * 3:(y * uw + x) * 3 + 3], 1, 1)
+        ok(good, "close-up: the right part is cut out for orientation %d" % o)
+
+    def drawn(p):
+        """Run the prompt's own code (no numpy here): rebuild G and C."""
+        out = []
+        for t in re.findall(r'rows\("""\n(.*?)\n"""', p, re.S):
+            D = t.splitlines()
+            pal = {a: tuple(int(b[i:i + 2], 16) for i in (0, 2, 4)) for a, b in (x.split("=") for x in D[0].split())}
+            R = []
+            for s in D[1:]:
+                if s[0] == "=":
+                    R += [R[-1]] * (int(s[1:]) if len(s) > 1 else 1)
+                else:
+                    R.append([pal[c] for c, n in re.findall(r"([A-Za-z])(\d*)", s) for _ in range(int(n) if n else 1)])
+            out.append(R)
+        return out
+    W, H = 240, 120         # dark card, a small orange label, a one-pixel white line
+    px = [[(30, 40, 55)] * W for _ in range(H)]
+    for y in range(20, 26):
+        for x in range(200, 216):
+            px[y][x] = (240, 110, 40)
+    px[90] = [(235, 235, 235)] * W
+    p_card = os.path.join(tmp, "card.png")
+    with open(p_card, "wb") as f:
+        f.write(make_png(W, H, 2, [[v for c in r for v in c] for r in px]))
+    G, C = drawn(V.close_up(p_card, (0, 0, 1, 1)))
+    ok((len(G[0]), len(G), len(C[0]), len(C)) == (240, 120, 60, 30), "close-up: small pictures are sent at full size, colour 4x smaller")
+    ok(G[90][5][0] > 200 and G[89][5][0] < 60 and G[91][5][0] < 60, "close-up: a one-pixel line stays sharp")
+    cb, cr = C[5][51][1:]
+    ok(cr > 160 and cb < 100, "close-up: a small orange label keeps its colour (Cb %d, Cr %d)" % (cb, cr))
+    G, C = drawn(V.close_up(p_card, (.5, 0, 1, .5)))
+    ok((len(G[0]), len(G)) == (120, 60) and C[5][21][2] > 160, "close-up: an area is cut out by its share of the picture")
+    import random
+    rnd = random.Random(1)
+    p_noise = os.path.join(tmp, "noise.png")
+    with open(p_noise, "wb") as f:
+        f.write(make_png(300, 200, 2, [[rnd.randrange(256) for _ in range(900)] for _ in range(200)]))
+    q = V.close_up(p_noise, (0, 0, 1, 1), "is it noise?")
+    ok(q is not None and len(q) <= V.CLOSE_CHARS + 2500 and "is it noise?" in q, "close-up: a very busy picture is made smaller until it fits (%d)" % len(q or ""))
+    p_flat = os.path.join(tmp, "flat.png")
+    with open(p_flat, "wb") as f:
+        f.write(make_png(40, 30, 2, [[7, 7, 7] * 40] * 30))
+    ok(V.close_up(p_flat, (0, 0, 1, 1)) is not None, "close-up: a one-colour picture works")
+    p_soft, p_sharp = os.path.join(tmp, "soft.png"), os.path.join(tmp, "sharp.png")
+    with open(p_soft, "wb") as f:
+        f.write(make_png(300, 300, 2, [[v for x in range(300) for v in [int(250 * math.exp(-((x - 150) ** 2 + (y - 150) ** 2) / 9000))] * 3] for y in range(300)]))
+    with open(p_sharp, "wb") as f:
+        f.write(make_png(300, 300, 2, [[v for x in range(300) for v in [230 if (x // 3 * 7 + y // 3 * 5) % 11 < 4 else 20] * 3] for y in range(300)]))
+    soft, sharp = (len(drawn(V.close_up(p, (0, 0, 1, 1)))[0][0]) for p in (p_soft, p_sharp))
+    ok(soft < 210 and len({p[0] for r in drawn(V.close_up(p_soft, (0, 0, 1, 1)))[0] for p in r}) > 12, "close-up: a soft picture gets more greys on fewer pixels")
+    ok("=" in V.close_up(p_sharp, (0, 0, 1, 1)) and len({p[0] for r in drawn(V.close_up(p_sharp, (0, 0, 1, 1)))[0] for p in r}) <= 4, "close-up: a hard-edged picture keeps its sharpness")
+    ok(V.close_up(os.path.join(tmp, "none.png"), (0, 0, 1, 1)) is None, "close-up: None when the picture can't be opened")
+
     # 5. transport.look unit tests (offline via fake _urlopen_auth)
     orig_url, orig_urlopen = T.URL, T._urlopen_auth
     try:
@@ -237,11 +300,11 @@ try:
         out = [None, None]
         def worker(idx):
             barrier.wait()
-            with contextlib.redirect_stdout(io.StringIO()):
-                out[idx] = P.describe(url1)
+            out[idx] = P.describe(url1)
         t1 = threading.Thread(target=worker, args=(0,))
         t2 = threading.Thread(target=worker, args=(1,))
-        t1.start(); t2.start(); t1.join(); t2.join()
+        with contextlib.redirect_stdout(io.StringIO()):      # once, not per thread: it swaps the output for everyone
+            t1.start(); t2.start(); t1.join(); t2.join()
         ok(len(look_calls) == 1 and "<PICTURE_LOOK>" in out[0] and "Red square layout" in out[0] and out[0] == out[1],
            "simultaneous requests for same picture: one look, both get it")
         ok("You cannot see it" in out[0] and "Never guess beyond this" in out[0] and "trust PICTURE_TEXT" in out[0],
@@ -299,6 +362,86 @@ try:
         ]
         title = S._title(title_msgs)
         ok(title == "hello" and not ocr_called and not look_called, "_title causes no look and no OCR")
+
+        # 7. Zoom: Gemini asks serve for a closer look, serve takes it, and asks again with the result
+        reset_caches()
+        V.shrink = lambda path, target=0, area=None: (b"\xff\x00\x00" * 4, 2, 2)
+        T.look = lambda prompt, timeout=150: "blurry look"
+        orig_raw, orig_up = T._assist_raw, V.close_up
+        TOOLS = [{"type": "function", "function": {"name": "read", "description": "", "parameters": {"required": ["path"]}}}]
+        MSG = [{"role": "user", "content": [{"type": "text", "text": "is it cracked?"}, {"type": "image_url", "image_url": {"url": url1}}]}]
+        key = __import__("hashlib").sha256(png1).hexdigest()[:16]
+        prompts, script, ups = [], [], []
+        def raw(q, model, cut=False):
+            prompts.append(q)
+            return script.pop(0), "SUCCEEDED", False
+        def up(path, area, question=""):
+            ups.append((area, question))
+            return "CLOSE"
+        T._assist_raw, V.close_up = raw, up
+        def z(area, pic=key, q="crack?"):
+            return json.dumps({"tools": [{"tool": "zoom_picture", "args": {"picture": pic, "area": area, "question": q}}]})
+        def turn(*replies, **kw):
+            prompts.clear(); ups.clear(); script[:] = replies
+            with contextlib.redirect_stdout(io.StringIO()):
+                return S.answer(dict({"model": "neon", "messages": MSG, "tools": TOOLS}, **kw))
+        try:
+            T.look = lambda prompt, timeout=150: "a hairline crack" if prompt == "CLOSE" else "blurry look"
+            r = turn(z([10, 20, 60, 70]), '{"final": "yes"}')
+            ok(r[:2] == ("yes", []) and len(prompts) == 2 and ups == [([.1, .2, .6, .7], "crack?")], "zoom: serve runs it itself, then returns the real answer")
+            ok("zoom_picture" in prompts[0] and "id " + key in prompts[0] and "sharper look at one part (" not in prompts[0], "zoom: offered with the picture's id")
+            ok("a hairline crack" in prompts[1] and "area 10,20,60,70" in prompts[1], "zoom: its result is in the next prompt")
+            r = turn('{"final": "ok"}')
+            ok("a hairline crack" in prompts[0] and not ups, "zoom: later messages still have it, without a new look")
+            turn(z([10, 20, 60, 70]), '{"final": "ok"}')
+            ok(not ups, "zoom: the same area and question is not looked at twice")
+            turn(z([60, 20, 10, 70]), '{"final": "ok"}')
+            ok("area must be [left, top, right, bottom]" in prompts[1] and not ups, "zoom: a bad area is sent back with what to fix")
+            turn(z([0, 0, 9, 9], pic="../../secret"), '{"final": "ok"}')
+            ok("no picture with the id" in prompts[1] and not ups, "zoom: an unknown id is refused")
+            turn(*[z([0, 0, 50, 10 * i]) for i in (1, 2, 3)], '{"final": "ok"}')
+            ok(len(ups) == 3 and "zoom_picture\n" not in prompts[3], "zoom: at most 3 rounds before an answer")
+            r = turn('{"tools": [{"tool": "read", "args": {"path": "a"}}]}')
+            ok(r[1] == [("read", {"path": "a"})], "zoom: OpenCode's own tools still go through")
+            T.look = lambda prompt, timeout=150: (_ for _ in ()).throw(RuntimeError("timed out"))
+            turn(z([0, 0, 5, 5]), '{"final": "ok"}')
+            ok("failed: timed out" in prompts[1] and "Don't ask for it again" in prompts[1], "zoom: a failure is told to Gemini, not repeated")
+            turn('{"final": "ok"}', messages=[{"role": "user", "content": "hi"}])
+            ok("zoom_picture" not in prompts[0], "zoom: not offered when there is no picture")
+            os.environ["FUV_GEMINI_LOOK"] = "0"
+            turn('{"final": "ok"}')
+            ok("zoom_picture" not in prompts[0], "zoom: off with FUV_GEMINI_LOOK=0")
+            os.environ.pop("FUV_GEMINI_LOOK", None)
+            T.look = lambda prompt, timeout=150: "x"
+            r = turn(z([60, 20, 10, 70]), z([9, 9, 1, 1]), '{"final": "ok"}')
+            ok(r[0] == "ok" and not ups and "zoom_picture\n" not in prompts[2] and "Answer without zoom_picture" in prompts[2],
+               "zoom: after two bad requests the last try is for the answer")
+            nope = '{"tools": [{"tool": "nope", "args": {}}]}'
+            r = turn(nope, nope, z([9, 9, 1, 1]), '{"final": "ok"}')
+            ok(r[0] == "ok", "zoom: a bad request on the last try still leaves one for the answer")
+            turn(z([10, 20, 60, 70]), '{"final": "ok"}')
+            ok("already has the result" in prompts[1], "zoom: asking for a look it already has is pointed out")
+            both = json.loads(z([0, 0, 33, 33]))["tools"]
+            turn(json.dumps({"tools": both + json.loads(z([80, 80, 20, 20]))["tools"]}), '{"final": "ok"}')
+            ok(not ups and "area must be" in prompts[1], "zoom: one bad request of two stops both before any look")
+            turn(json.dumps({"tools": both * 3}), '{"final": "ok"}')
+            ok(not ups and "at most 2 per reply" in prompts[1], "zoom: more than 2 at once is refused, not silently cut")
+            n = len(P._zooms(key))
+            part = os.path.join(P._dir(), key + ".zoom-123.txt.part")
+            open(part, "w").close()
+            ok(len(P._zooms(key)) == n, "zoom: a half-written result is not read")
+            os.remove(part)
+            f = {"type": "file", "file": {"file_data": "data:image/png;base64,AA=="}}
+            ok(S._has_picture([{"role": "user", "content": [f]}]), "zoom: also offered for a picture sent as a file")
+            for i in range(10):
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        P.zoom(key, [0, 0, 90, 20 + i])
+                except ValueError as e:
+                    stopped = str(e)
+            ok(len(P._zooms(key)) == P.MAX_ZOOMS and "the most allowed" in stopped, "zoom: at most %d kept per picture" % P.MAX_ZOOMS)
+        finally:
+            T._assist_raw, V.close_up = orig_raw, orig_up
     finally:
         P._dir, P._ocr, V.shrink, T.look = orig_dir, orig_ocr, orig_shrink, orig_look
         if orig_env_look is None:

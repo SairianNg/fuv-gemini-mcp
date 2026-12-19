@@ -49,6 +49,12 @@ anything outside the job's folder or copy.
   measured and reported as text: edge width, empty share, movement, main colours, a coarse tile map,
   and what changed versus before the edits. Taken after `actions`, before `probe`. Information only,
   never a failure. `"look": true` measures any page's window, `false` turns it off.
+  **Picture zoom in serve** (since 19 Dec): the model may call `zoom_picture` (picture id, area in percent,
+  question); serve runs it, OpenCode never sees it. A close-up is 4-12 greys at full sharpness plus a colour
+  layer 4x smaller, at most ~16.5K characters (27K timed out). Soft pictures (smoke, skies) get 16 greys on
+  fewer pixels when that is clearly closer to the original. At most 2 zooms per reply; a bad request counts as
+  a failed try. Tested on 12 kinds of pictures: 11 read well in 58-108 s; smoke was misread until the soft
+  mode. Camera photos fit only at about 180 px wide, so they need small areas.
 - **command** (e.g. `npm test`): needs the bubblewrap sandbox (no network, home hidden, throwaway
   folder). It is **refused on this machine** because AppArmor blocks it until an admin adds a profile.
 
@@ -62,7 +68,7 @@ anything outside the job's folder or copy.
 | Stuck stop | same call 3× with no edit between, or 4 failed steps in a row | stop wasted turns |
 | Reply size | 3,000 chars for reads and final; write steps uncapped, 250 lines per write call | small steps |
 | Open files (WORKSPACE) | 1,000,000 chars; least recently used view closes beyond it | 8 Dec 2026 test: a 1.5M-char prompt (69 files) answered 5/5 recall questions in 51 s; Google's cap is 800,000 tokens per chat. Was 70,000, which made jobs re-read files |
-| `pack` | files or folders opened whole before turn 1; must fit in 90% of WORKSPACE; folder files over 200K chars skipped | no turns spent reading |
+| `pack` | files or folders opened whole before turn 1; folder files over 200K chars skipped. Left out: the whole `dir` is opened when it fits (read jobs up to 90% of WORKSPACE, write jobs up to 75%), else it reads as it goes; `[]` (CLI `--no-pack`) turns it off. Over 90% it reads as it goes instead of failing | no turns spent reading: read jobs 1 turn and about 35 s instead of 4 turns and about 80 s |
 | Reply parsing | strict JSON, then raw newlines in strings and unknown `\x` escapes are accepted | 5 of 6 big "broken" writes (8 Dec) were whole replies with these slips |
 | Transcript | old write payloads dropped after 2 turns; oldest reads dropped past 40,000 chars | speed and focus |
 | Notes | up to 3 names + `general`; 6,000 chars per file | resent every step |
@@ -77,3 +83,6 @@ anything outside the job's folder or copy.
 - A config file instead of hard-coded project/engine/model names; per-user notes and job folders.
 - `fuv-gemini doctor`: checks sign-in, seat, Node + Playwright for page checks, sandbox for commands.
 - This spec as the README, plus a versioned tool list (v1 = the tables above).
+- Test the agent's "up to 4 reads in one reply" cap (rules.py MULTI_RULES, loop.py): it was picked by hand
+  and never tested. On 19 Dec in OpenCode, an 8-read cap cost 50-75% more requests on a 26-file folder
+  than no cap, so 4 may be slowing big jobs. Test 4 vs 8 vs no cap on the a-z folder before changing it.

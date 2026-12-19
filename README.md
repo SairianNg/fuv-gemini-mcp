@@ -48,7 +48,15 @@ If the installer says to add a folder to your PATH (`~/.local/bin`, or on Window
 
 ### 2. Sign in with your own FUV account
 
-A browser tab opens; sign in with your Fulbright Microsoft account.
+Run:
+
+```bash
+fuv-gemini login
+```
+
+A browser tab opens; sign in with your Fulbright Microsoft account. No browser on this computer (a server, an SSH session), or the tab won't open? Run
+`fuv-gemini login --phone`: it prints a link, you open it on your phone, sign in, and paste the code it shows
+back into the terminal. If you prefer to run `gcloud` directly:
 
 ```bash
 # Linux / macOS
@@ -120,13 +128,13 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
       "name": "FUV Gemini",
       "options": { "baseURL": "http://127.0.0.1:8799/v1" },
       "models": {
-        "neon": { "name": "Neon", "limit": { "context": 200000, "output": 32000 },
+        "neon": { "name": "Neon", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "carbon": { "name": "Carbon", "limit": { "context": 200000, "output": 32000 },
+        "carbon": { "name": "Carbon", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "argon": { "name": "Argon", "limit": { "context": 200000, "output": 32000 },
+        "argon": { "name": "Argon", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "hydrogen": { "name": "Hydrogen", "limit": { "context": 200000, "output": 32000 },
+        "hydrogen": { "name": "Hydrogen", "limit": { "context": 250000, "output": 32000 },
           "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } }
       }
     }
@@ -139,11 +147,21 @@ Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and
 - OpenCode edits your **real files** and runs commands itself, under its own permission settings. This is
   not the throwaway copy that `fuv-gemini agent --write` uses.
 - Each step is one question to Gemini and takes roughly 10 to 80 seconds. The answer arrives all at once.
+- **Long chats:** OpenCode shortens the chat at the context limit minus the output (218K tokens with the
+  numbers above). If your config still has the old `"context": 200000` for these models, `fuv-gemini serve`
+  raises it to 250000 when it starts and keeps the old file next to it with `.fuv-backup` added to the name (numbers you set
+  yourself are left alone). When OpenCode shortens the chat right after the final answer and sends its
+  automatic "Continue", serve answers it at once, so `opencode run` finishes instead of starting over.
 - What OpenCode reads (your files, command output) is sent to FUV's Gemini.
 - **Pictures:** Another Gemini call looks at a small blurry copy (about a minute per new picture) and
   reports the layout, main colours and rough visual issues, while your computer reads the exact text.
   The picture is also saved so the model can measure it with code. Small details and fine text in the
   look are blurry; trust the read text for words. Set `FUV_GEMINI_LOOK=0` to turn the look off.
+- **Zooming into a picture:** When the answer depends on a small detail, Gemini can ask for a sharp look at one area
+  by itself. Say where to look ("check the bottom left for cracks") or attach a close-up, because it can't
+  zoom in on something the blurry look missed. Each zoom costs one more Gemini call and about 1-2 minutes; at most
+  3 rounds per reply and 8 zooms per picture. It works best on screenshots, charts, text pages and drawings. Photos
+  come out less sharp, so treat what it says about them as a guess.
   Windows and macOS have the text reader and shrinker built in; on Linux install `tesseract` (and
   `ffmpeg` or ImageMagick for non-PNG pictures). Tested on Windows only so far. Saved copies and looks
   are deleted after a day, the next time the server starts.
@@ -152,6 +170,8 @@ Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and
 
 ## Using it
 
+- Sign in: `fuv-gemini login` (or `fuv-gemini login --phone` to sign in on your phone).
+- Check setup: `fuv-gemini doctor`. Stuck? Run `fuv-gemini doctor`.
 - Quick question: ask your agent "ask FUV Gemini …", or `fuv-gemini "question"` in a terminal.
 - List models: `fuv-gemini --models` (some FUV accounts are not allowed to list models; questions and chat still work).
 - A job: your agent calls `gemini_agent` with a task and a folder. It returns a job id at once;
@@ -162,6 +182,9 @@ Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and
   with the network blocked and reports new problems; a `probe` is your own JS behaviour test.
   Canvas pages are also measured from a screenshot (blur, empty space, movement, colours), so Gemini
   can catch visual problems it can't see. Someone should still look at the page at the end.
+- When the folder is small enough, Gemini gets all of it before the first step (read jobs up to 900,000
+  characters, write jobs up to 500,000), so a question often takes one step. A bigger folder is read as
+  needed, up to 4 reads per step. `--no-pack` (CLI) or `"pack": []` turns this off.
 - Jobs take minutes (each step is 10–70 s). Two run at a time; more wait in a queue.
 
 Full list of tools, commands and limits: [SPEC.md](SPEC.md).

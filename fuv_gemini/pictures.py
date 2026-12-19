@@ -10,9 +10,11 @@ FAIL_KEEP = 600        # seconds a failed look is remembered in memory
 OCR_MAX = 8000         # characters of recognised text passed on
 EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
        "image/bmp": ".bmp", "application/pdf": ".pdf"}
-_OCR, _LOOK = {}, {}
+MAX_ZOOMS = 8           # closer looks kept per picture
+ZOOM_TIMEOUT = 240     # seconds; a close-up takes 1-3 minutes
+_OCR, _LOOK, _ZOOM_FAIL = {}, {}, {}
 _LOCK = threading.Lock()
-_FILE_LOCKS, _OCR_LOCKS, _LOOK_LOCKS = {}, {}, {}
+_FILE_LOCKS, _OCR_LOCKS, _LOOK_LOCKS, _ZOOM_LOCKS = {}, {}, {}, {}
 _LOOK_SLOTS = threading.Semaphore(2)
 
 # Windows PowerShell 5.1 can call the Windows.Media.Ocr engine. The picture's path comes in an environment variable.
@@ -199,6 +201,76 @@ def _get_look(key, path):
         return None
 
 
+def _zooms(key):
+    """Closer looks already taken at this picture, oldest first: [(heading, text)]."""
+    got = []
+    for n in os.listdir(_dir()):
+        if n.startswith(key + ".zoom-") and n.endswith(".txt"):      # not a .part still being written
+            p = os.path.join(_dir(), n)
+            try:
+                with open(p, encoding="utf-8") as f:
+                    head, _, text = f.read().partition("\n")
+                got.append((os.path.getmtime(p), n, head, text))
+            except OSError:
+                pass
+    return [(h, t) for _, _, h, t in sorted(got)]
+
+
+def zoom_args(key, area):
+    """Check a request for a closer look: (picture file, area in percent). ValueError says what to fix."""
+    key = str(key)
+    path = next((os.path.join(_dir(), n) for n in os.listdir(_dir())
+                 if re.fullmatch(r"[0-9a-f]{16}", key) and n.startswith(key + ".") and n[16:] in EXT.values()), None)
+    if path is None or path.endswith(".pdf"):
+        raise ValueError("there is no picture with the id %r; copy the id from the picture's note" % key)
+    try:
+        a = [min(100.0, max(0.0, float(v))) for v in area]
+    except (TypeError, ValueError):
+        a = []
+    if len(a) != 4 or a[2] - a[0] < 1 or a[3] - a[1] < 1:
+        raise ValueError("area must be [left, top, right, bottom] in percent of the picture, like [50, 0, 100, 40]")
+    return path, a
+
+
+def zoom(key, area, question=""):
+    """A sharp look at one part of a saved picture; area is [left, top, right, bottom] in percent. The answer is
+    saved, and describe() shows it with the picture from then on. False when the note already has this look (or
+    that it failed just now). ValueError says what to fix in the request."""
+    path, a = zoom_args(key, area)
+    question = " ".join(str(question or "").split())[:500]
+    head = "area %s%s" % (",".join("%g" % round(v, 1) for v in a), ' asked: "%s"' % question if question else "")
+    zid = key + ".zoom-" + hashlib.sha256(head.encode()).hexdigest()[:12] + ".txt"
+    out = os.path.join(_dir(), zid)
+    with _key_lock(_ZOOM_LOCKS, zid):
+        if os.path.exists(out):
+            return False
+        with _LOCK:
+            bad = _ZOOM_FAIL.get(zid)
+        if bad and time.monotonic() - bad[0] < FAIL_KEEP:
+            return False
+        if len(_zooms(key)) >= MAX_ZOOMS:
+            raise ValueError("this picture already has %d closer looks, the most allowed; answer from those" % MAX_ZOOMS)
+        t0, text, reason = time.monotonic(), None, "no answer"
+        with _LOOK_SLOTS:
+            try:
+                ask = vision.close_up(path, [v / 100 for v in a], question)
+                if ask is None:
+                    reason = "this computer could not open the picture"
+                else:
+                    text = (transport.look(ask, timeout=ZOOM_TIMEOUT) or "").strip()
+            except Exception as e:
+                reason = " ".join(str(e).split())[:80] or type(e).__name__
+        if text:
+            with open(out + ".part", "w", encoding="utf-8") as f:
+                f.write(head + "\n" + text)
+            os.replace(out + ".part", out)
+        else:
+            with _LOCK:
+                _ZOOM_FAIL[zid] = (time.monotonic(), key, head, reason)
+        print("picture: %s (%.0fs)" % ("zoomed" if text else "no zoom, " + reason, time.monotonic() - t0), flush=True)
+    return True
+
+
 def describe(url, name=""):
     """A data: URL -> the words that stand in for it in the prompt."""
     m = re.match(r"data:([\w.+/-]+);base64,(.*)", url or "", re.S)
@@ -225,8 +297,8 @@ def describe(url, name=""):
             look = box.get("look")
         else:
             text = _get_ocr(key, path)
-    note = ["[%s%s%s, saved at %s" % (_size(raw), "picture" if picture else "attached file (%s)" % m.group(1),
-                                      ' "%s"' % name if name else "", path.replace("\\", "/")),
+    note = ["[%s%s%s%s, saved at %s" % (_size(raw), "picture" if picture else "attached file (%s)" % m.group(1),
+                                        ' "%s"' % name if name else "", ", id " + key if picture and m.group(1) in EXT else "", path.replace("\\", "/")),
             "You cannot see it. You can examine that file with programs (for example Python with Pillow%s)."
             % ("" if picture else " or a PDF library")]
     if text:
@@ -237,6 +309,15 @@ def describe(url, name=""):
         note.append("Another Gemini looked at a small blurry copy (layout and main colours are reliable; "
                     "small details, exact positions and text are not; for words trust PICTURE_TEXT):\n"
                     "<PICTURE_LOOK>\n%s\n</PICTURE_LOOK>" % look)
+    zooms = _zooms(key) if picture else []
+    for head, seen in zooms:
+        note.append("A closer, sharper look at one part (%s). Trust it over the look and the read text for that part; "
+                    "it can still misread small letters:\n<PICTURE_ZOOM>\n%s\n</PICTURE_ZOOM>" % (head, seen))
+    with _LOCK:
+        bad = [v for v in _ZOOM_FAIL.values() if v[1] == key and time.monotonic() - v[0] < FAIL_KEEP]
+    for _, _, head, reason in bad:
+        note.append("A closer look (%s) failed: %s. Don't ask for it again now." % (head, reason))
+    if look or zooms:
         note.append("Never guess beyond this: say what you can't tell.]")
     else:
         note.append("Never guess what it shows: say what you can't tell.]")

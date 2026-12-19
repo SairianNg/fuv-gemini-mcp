@@ -73,6 +73,14 @@ ok(res["result"] == "final" and res["checks"]["ok"], "clean change: checks ok, f
 ok("CHECKS:" in P[0] and "- page: opens /x/" in P[0], "check rules in prompt")
 ok('"ok": true' in P[3] and "no new problems" in P[3], "check result shown to model")
 
+# 2b. edits then final straight away: final runs the checks itself, so no separate check step is needed
+res, P = run([{"tool": "read_file", "args": {"path": "site/public/x/s.css"}},
+              {"tool": "edit_file", "args": {"path": "site/public/x/s.css", "old": "width:200px", "new": "width:180px"}},
+              {"final": "done"}], checks=CH)
+ok(res["result"] == "final" and res["turns"] == 3 and (res.get("checks") or {}).get("ok") and res["stats"]["checks"] == 1,
+   "edit then final: checks run at final and pass, no check step (%s)" % res.get("checks"))
+ok("give final straight away" in P[0], "rules say final runs the checks")
+
 # 3. breaking change: final pushed back once with the problem, second final accepted with checks failing
 res, P = run([{"tool": "read_file", "args": {"path": "site/public/x/s.css"}},
               {"tool": "edit_file", "args": {"path": "site/public/x/s.css", "old": "width:200px", "new": "width:900px}p{color:#222"}},
@@ -392,6 +400,10 @@ try:
     ok(_cmd("--write", "long " * 100) == "" and len(got["spec"]["goal"]) <= 300 and len(got["task"]) > 400, "a long request keeps its full text")
     ok(_cmd("--write", "--goal", "G", "--done-when", "D", "why") == "" and got["spec"] == {"goal": "G", "done_when": "D"} and got["task"] == "why", "given fields win")
     ok(_cmd("what is this?") == "" and got["spec"] is None and got["task"] == "what is this?", "read-only question unchanged")
+    ok(_cmd("q") == "" and got["pack"] == "auto" and got["multi"] is True, "agent: folder up front when it fits and grouped reads by default")
+    ok(_cmd("--no-pack", "q") == "" and got["pack"] is None, "--no-pack turns the up-front folder off")
+    ok(_cmd("--pack", "a", "--pack", "b", "q") == "" and got["pack"] == ["a", "b"], "--pack PATH picks what goes up front")
+    ok(_cmd("--one-read", "q") == "" and got["multi"] is False, "--one-read: one tool per reply")
     for argv, want in ((["--write"], "say what to do"), (["--wriet", "x"], "unknown option --wriet"), (["--dir"], "needs a value"),
                        (["--dir", "no/such", "x"], "no such folder")):
         m = _cmd(*argv)
@@ -486,6 +498,129 @@ try:
         ok(_got is _e and _logs[-1].closed and len(_tidied) == len(_logs), "%s: passed on, log closed, checks cleaned" % type(_e).__name__)
 finally:
     _L.transport._assist_raw, _L._Checker.cleanup = _old_left
+
+# 24b. pack="auto": the whole folder up front when it fits, else read as needed (never an error)
+_P = tempfile.mkdtemp(dir=os.environ.get("S") or None)
+for _rel, _txt in (("a.py", "A_MARK = 1\n"), ("sub/b.md", "B_MARK\n"), ("node_modules/m.js", "M_MARK"),
+                   (".hidden/h.py", "H_MARK"), ("data.bin", "X_MARK"),
+                   ("big.txt", "Z" * (fg.config.PACK_FILE_MAX + 1))):
+    os.makedirs(os.path.dirname(os.path.join(_P, _rel)) or _P, exist_ok=True)
+    open(os.path.join(_P, _rel), "w").write(_txt)
+_saved = {k: getattr(fg.config, k) for k in ("AUTO_PACK_READ", "AUTO_PACK_WRITE", "PACK_SCAN_MAX", "WORKSPACE_BUDGET")}
+def _prun(replies, **kw):
+    prompts = []
+    def fake(q, model, cut=False):
+        prompts.append(q)
+        r = replies.pop(0) if replies else '{"final": "out of script"}'
+        return (r if isinstance(r, str) else json.dumps(r)), "SUCCEEDED", False
+    fg.transport._assist_raw = fake
+    return fg.agent("test task", kw.pop("folder", _P), multi=True, **kw), prompts
+try:
+    res, P = _prun([{"final": "f"}], pack="auto")
+    ok(res["result"] == "final" and res["turns"] == 1 and res.get("pack", "").startswith("packed 2 files"), "auto: small folder goes up front (%s)" % res.get("pack"))
+    ok("A_MARK" in P[0] and "B_MARK" in P[0] and not any(m in P[0] for m in ("M_MARK", "H_MARK", "X_MARK", "ZZZZ")),
+       "auto: skips node_modules, dot-folders, other file types and files over the size cap")
+    ok(res["stats"]["packed_chars"] == len("A_MARK = 1\n") + len("B_MARK\n"), "auto: packed size is in the stats")
+    fg.config.AUTO_PACK_READ = 5 / fg.config.WORKSPACE_BUDGET
+    res, P = _prun([{"final": "f"}], pack="auto")
+    ok(res["result"] == "final" and res["pack"].startswith("not packed") and "A_MARK" not in P[0], "auto: over the read limit -> read as needed")
+    fg.config.AUTO_PACK_READ = _saved["AUTO_PACK_READ"]
+    fg.config.PACK_SCAN_MAX = 2
+    res, P = _prun([{"final": "f"}], pack="auto")
+    ok(res["pack"].startswith("not packed") and "too many files" in res["pack"] and "over" not in res["pack"] and "A_MARK" not in P[0], "auto: gives up on a folder with too many files")
+    fg.config.PACK_SCAN_MAX = _saved["PACK_SCAN_MAX"]
+    fg.config.AUTO_PACK_WRITE = 5 / fg.config.WORKSPACE_BUDGET
+    res, P = run([{"final": "f"}], pack="auto")
+    ok(res["pack"].startswith("not packed") and "write jobs" in res["pack"], "auto: write jobs use the lower limit")
+    fg.config.AUTO_PACK_WRITE = _saved["AUTO_PACK_WRITE"]
+    res, P = run([{"final": "f"}], pack="auto")
+    ok(res.get("pack", "").startswith("packed") and "button{width:200px}" in P[0], "auto: a small write job goes up front too")
+    fg.config.WORKSPACE_BUDGET = 10
+    res, P = _prun([{"final": "f"}], pack=["."])
+    ok(res["result"] == "final" and res["pack"].startswith("not packed") and "over 90%" in res["pack"], "explicit pack over 90%: reads as needed instead of failing")
+    fg.config.WORKSPACE_BUDGET = _saved["WORKSPACE_BUDGET"]
+    res, P = _prun([{"final": "f"}])
+    ok("pack" not in res and res["stats"]["packed_chars"] == 0 and "A_MARK" not in P[0], "no pack: nothing up front")
+    _PV = tempfile.mkdtemp(dir=os.environ.get("S") or None)
+    _many = "x\n" * 60
+    open(os.path.join(_PV, "m.py"), "w").write(_many)
+    fg.config.WORKSPACE_BUDGET = 200
+    fg.config.AUTO_PACK_READ = 0.9
+    res, P = _prun([{"final": "f"}], folder=_PV, pack="auto")
+    ok(res["pack"].startswith("not packed") and "1|x" not in P[0], "auto: counts view prefixes and header against limit")
+    res, P = _prun([{"final": "f"}], folder=_PV, pack=["."])
+    ok(res["pack"].startswith("not packed") and "over 90%" in res["pack"] and "1|x" not in P[0], "explicit pack: counts view prefixes and header against 90% limit")
+    _PB = tempfile.mkdtemp(dir=os.environ.get("S") or None)
+    open(os.path.join(_PB, "brief.md"), "w").write("B" * 400 + "\n")
+    open(os.path.join(_PB, "code.py"), "w").write("C_MARK = 1\n")
+    fg.config.WORKSPACE_BUDGET = 600
+    fg.config.AUTO_PACK_READ = 0.9
+    res, P = _prun([{"final": "f"}], folder=_PB, pack="auto")
+    ok(res.get("pack", "").startswith("packed") and "C_MARK" in P[0], "auto: fits when nothing is pre-opened")
+    res, P = _prun([{"final": "f"}], folder=_PB, brief=["brief.md"], pack="auto")
+    ok(res["pack"].startswith("not packed") and "C_MARK" not in P[0], "auto: subtracts brief/preload views already open in workspace")
+finally:
+    for _k, _v in _saved.items():
+        setattr(fg.config, _k, _v)
+
+# 24d. _assist_chunks retries transient network errors (URLError/TimeoutError/ConnectionResetError/IncompleteRead) but not non-retryable HTTP errors
+import http.client as _hc
+_old_net = (_T._urlopen_auth, _T._time.sleep, _T.URL)
+_sleeps = []
+try:
+    _T.URL = "https://example/assist"
+    _T._time.sleep = lambda s: _sleeps.append(s)
+    _calls = [0]
+    def _flaky(*a, **k):
+        _calls[0] += 1
+        if _calls[0] < 3:
+            raise urllib.error.URLError("getaddrinfo failed")
+        return [{"answer": {"state": "SUCCEEDED"}}]
+    _T._urlopen_auth = _flaky
+    _ch = _T._assist_chunks("hi", "neon", tries=3)
+    ok(_calls[0] == 3 and _sleeps == [10, 20] and _ch[0]["answer"]["state"] == "SUCCEEDED", "_assist_chunks: retries URLError twice then succeeds")
+    for _err in (urllib.error.URLError("dns"), TimeoutError("timed out"), ConnectionResetError("reset"), ConnectionAbortedError("aborted"), _hc.IncompleteRead(b"x")):
+        _calls[0] = 0; _sleeps.clear()
+        def _always(*a, _e=_err, **k):
+            _calls[0] += 1
+            raise _e
+        _T._urlopen_auth = _always
+        _msg = ""
+        try:
+            _T._assist_chunks("hi", "neon", tries=3)
+        except RuntimeError as _re_err:
+            _msg = str(_re_err)
+        ok(_calls[0] == 3 and "network error after 3 tries:" in _msg, "_assist_chunks: %s fails with RuntimeError after 3 tries" % type(_err).__name__)
+    _calls[0] = 0; _sleeps.clear()
+    import io as _io
+    def _http400(*a, **k):
+        _calls[0] += 1
+        raise urllib.error.HTTPError("https://example", 400, "Bad Request", {}, _io.BytesIO(b"bad"))
+    _T._urlopen_auth = _http400
+    _msg = ""
+    try:
+        _T._assist_chunks("hi", "neon", tries=3)
+    except RuntimeError as _re_err:
+        _msg = str(_re_err)
+    ok(_calls[0] == 1 and not _sleeps and _msg.startswith("HTTP 400:"), "_assist_chunks: non-retryable HTTPError is not retried")
+finally:
+    _T._urlopen_auth, _T._time.sleep, _T.URL = _old_net
+
+# 24e. batch: write job with goal + done_when and no task key
+_BM = sys.modules["fuv_gemini.batch"]
+_old_batch = (_BM.renew_if_old, _BM.token, fg.transport._assist_raw)
+try:
+    _BM.renew_if_old = lambda: None
+    _BM.token = lambda: "tok"
+    fg.transport._assist_raw = lambda q, model, cut=False: ('{"final": "ok"}', "SUCCEEDED", False)
+    _bd = tempfile.mkdtemp(dir=os.environ.get("S") or None)
+    _jf = os.path.join(_bd, "jobs.jsonl")
+    open(_jf, "w", encoding="utf-8").write(json.dumps({"id": "g1", "dir": R, "write": True, "goal": "fix button", "done_when": "looks right"}) + "\n")
+    _bout, _bsum = _BM.batch(_jf, parallel=1, out=os.path.join(_bd, "out"))
+    _bj = json.load(open(os.path.join(_bout, "g1.json"), encoding="utf-8"))
+    ok(_bsum[0]["result"] == "final" and _bj["task"] is None, "batch: write job with goal/done_when and no task succeeds")
+finally:
+    _BM.renew_if_old, _BM.token, fg.transport._assist_raw = _old_batch
 
 # 25. test suite writes logs and snapshots only to temp cache, never the real runs.jsonl
 ok(_real_fakes() == _REAL_FAKES_BEFORE, "real runs.jsonl untouched by test suite")

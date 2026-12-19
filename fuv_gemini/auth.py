@@ -7,9 +7,7 @@ from .config import GCLOUD, GCLOUD_DIR, LOGIN_BROWSER, LOGIN_CONFIG
 
 
 LOGIN_CMD = [GCLOUD, "auth", "login", "--login-config=" + LOGIN_CONFIG]
-LOGIN_HINT = ('gcloud auth login --login-config="$env:APPDATA\\gcloud\\fuv-wif-login.json"'
-              if sys.platform == "win32" else
-              "gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json")
+LOGIN_HINT = "fuv-gemini login"
 LOGIN_WAIT = 300          # seconds to finish the sign-in in the browser
 LOGIN_AGE_RENEW = 10      # hours: renew before a job starts (FUV's login lasts about 12 h)
 TOKEN_TTL = 300           # seconds to reuse the access token in memory
@@ -95,11 +93,11 @@ def _run_login(env):
         raise
 
 
-def auto_login(why):
+def auto_login(why, force=False):
     """Run the official gcloud sign-in: it opens the browser, and the FUV Microsoft sign-in goes through
     when the browser is already signed in. No clicking or scraping by us. One at a time (lock file);
     a second job waiting on the lock just reuses the new sign-in. Off with FUV_GEMINI_AUTO_LOGIN=0."""
-    if os.environ.get("FUV_GEMINI_AUTO_LOGIN", "1") == "0":
+    if not force and os.environ.get("FUV_GEMINI_AUTO_LOGIN", "1") == "0":
         return False
     lock = os.path.expanduser("~/.cache/fuv-gemini/login.lock")
     before = _signin_time()
@@ -121,7 +119,7 @@ def auto_login(why):
                     # from a sandboxed shell or MCP server can crash before it shows (seen 8 Dec: zygote error)
                     env["BROWSER"] = "systemd-run --user --quiet --collect xdg-open %s"
                 if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
-                    sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; sign in by hand\n")
+                    sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; run: fuv-gemini login --phone\n")
                     return False
             code = _run_login(env)
         except (subprocess.TimeoutExpired, OSError) as e:
@@ -131,6 +129,39 @@ def auto_login(why):
             clear_token()
             return True
         return False
+
+
+PHONE_WAIT = 600          # seconds to open the link on another device and paste the code back
+
+
+def phone_login():
+    """Sign in from another device: gcloud prints a link, you open it on a phone (or any browser), sign in
+    with FUV, and paste the code it shows back here. Needs a terminal to type into. Returns True when done."""
+    if not (sys.stdin and sys.stdin.isatty()):
+        sys.stderr.write("fuv-gemini: --phone needs a terminal to paste the code into; run it in a terminal window\n")
+        return False
+    lock = os.path.expanduser("~/.cache/fuv-gemini/login.lock")
+    with _Lock(lock):
+        sys.stderr.write("fuv-gemini: open the link below on your phone or any browser, sign in with your FUV account,\n"
+                         "then paste the code it shows here and press Enter (waits %d s).\n" % PHONE_WAIT)
+        p = subprocess.Popen(LOGIN_CMD + ["--no-launch-browser"], env=_desktop_env())
+        try:
+            code = p.wait(timeout=PHONE_WAIT)
+        except subprocess.TimeoutExpired:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+            p.kill(); p.wait()
+            sys.stderr.write("fuv-gemini: sign-in did not finish in %d s\n" % PHONE_WAIT)
+            return False
+        except BaseException:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+            p.kill(); p.wait()
+            raise
+    if code == 0:
+        clear_token()
+        return True
+    return False
 
 
 def clear_token(bad=None):

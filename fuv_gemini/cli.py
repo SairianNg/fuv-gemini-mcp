@@ -10,7 +10,9 @@ from .apply import apply_diff, diff_of
 from .loop import agent
 from .serve import PORT, serve
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
+from . import auth as _auth
 from .auth import renew_if_old
+from .doctor import doctor
 from .batch import batch
 from .mcp import mcp, notes_call
 from .repl import chat
@@ -45,14 +47,31 @@ def setup(path):
     return 0
 
 
+def login(phone=False):
+    if not (_auth.phone_login() if phone else _auth.auto_login("signing in", force=True)):
+        print("fuv-gemini login: sign-in did not complete", file=sys.stderr)
+        return 1
+    try:
+        tok = _auth._print_token()
+    except OSError as e:
+        print("fuv-gemini login: %s" % e, file=sys.stderr)
+        return 1
+    if tok:
+        print("signed in")
+        return 0
+    print("fuv-gemini login: sign-in finished, but no access token was found", file=sys.stderr)
+    return 1
+
+
 AGENT_VALUES = ("--dir", "-m", "--model", "--max-turns", "--notes", "--checks", "--run", "--pack", "--preload", "--spec",
                 "--goal", "--done-when", "--item", "--brief", "--start", "--dont-touch")
 
 
 def _agent_cmd(args):
-    folder, model, turns, write, web, multi, notes, checks, preload = ".", None, DEFAULT_TURNS, False, False, False, None, None, []
+    folder, model, turns, write, web, multi, notes, checks, preload = ".", None, DEFAULT_TURNS, False, False, True, None, None, []
     run_cmd = None
     pack = []
+    no_pack = False
     spec = {}
     while args and args[0].startswith("-"):
         f = args.pop(0)
@@ -68,15 +87,19 @@ def _agent_cmd(args):
             write = True
         elif f == "--web":
             web = True
-        elif f == "--multi":
+        elif f == "--multi":    # grouped reads are on by default now; kept so old commands still work
             multi = True
+        elif f == "--one-read":  # one tool per reply (the old default)
+            multi = False
+        elif f == "--no-pack":  # never open the folder up front; read as needed
+            no_pack = True
         elif f == "--notes":
             notes = args.pop(0)
         elif f == "--checks":   # a JSON file holding a list of checks
             checks = json.load(open(args.pop(0), encoding="utf-8"))
         elif f == "--run":      # confirmed unsandboxed cmd check for write jobs
             run_cmd = args.pop(0)
-        elif f == "--pack":     # repeatable: a file or folder, opened whole before turn 1
+        elif f == "--pack":     # repeatable: a file or folder, opened whole before turn 1 (instead of the auto choice)
             pack.append(args.pop(0))
         elif f == "--preload":  # repeatable: path or path:START-END
             preload.append(args.pop(0))
@@ -110,7 +133,7 @@ def _agent_cmd(args):
     renew_if_old()   # long jobs: sign in again before, not mid-job
     r = agent(task, folder, model, turns, progress=lambda s: print("  " + s, file=sys.stderr, flush=True),
               write=write, web=web, multi=multi, notes=notes,
-              checks=checks, preload=preload, spec=spec or None, pack=pack or None, run_cmd=run_cmd)
+              checks=checks, preload=preload, spec=spec or None, pack=None if no_pack else (pack or "auto"), run_cmd=run_cmd)
     if r.get("suggested_notes"):
         print("suggested notes (check before: fuv-gemini notes %s add ...):\n  - %s" % (
             notes, "\n  - ".join(r["suggested_notes"])), file=sys.stderr)
@@ -144,6 +167,21 @@ def main():
         return mcp()
     if args[:1] == ["setup"]:
         sys.exit(setup(args[1] if len(args) > 1 else "fuv-settings.json"))
+    if args[:1] == ["login"]:
+        if args[1:] not in ([], ["--phone"]):
+            sys.exit("usage: fuv-gemini login [--phone]   (--phone: open a link on your phone, paste the code back)")
+        sys.exit(login(phone=args[1:] == ["--phone"]))
+    if args[:1] == ["doctor"]:
+        args.pop(0)
+        port = PORT
+        if args[:1] == ["--port"] and len(args) == 2:
+            try:
+                port = int(args[1])
+            except ValueError:
+                sys.exit("usage: fuv-gemini doctor [--port %d]" % PORT)
+        elif args:
+            sys.exit("usage: fuv-gemini doctor [--port %d]" % PORT)
+        sys.exit(doctor(port))
     if args[:1] == ["clean"]:
         return snap_clean(args[1] if len(args) > 1 else "--all")
     if args[:1] == ["apply"]:

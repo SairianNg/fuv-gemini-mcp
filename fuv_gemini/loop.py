@@ -25,37 +25,98 @@ def _preload_args(spec):
     return {"path": str(spec), "start": 1, "lines": MAX_LINES}
 
 
-def _pack(tools, ws, specs):
-    """--pack PATH (file or folder, repeatable): open each text file whole in WORKSPACE before turn 1.
-    Folders skip dot-dirs, node_modules, __pycache__, off-limits paths and files over PACK_FILE_MAX."""
-    from .config import PACK_EXT, PACK_FILE_MAX, WORKSPACE_BUDGET
-    out, total = [], 0
+_SKIP_DIRS = ("node_modules", "__pycache__")
+
+
+def _view_chars(rel, text, n_lines):
+    header = len('<VIEW path="%s" lines="1-%d" of="%d">\n\n</VIEW>' % (rel, n_lines, n_lines))
+    prefixes = sum(len(str(i)) + 1 for i in range(1, n_lines + 1))
+    return len(text) + prefixes + header
+
+
+def _ws_open_chars(ws):
+    total = 0
+    for path, ranges in ws.views.items():
+        lines = ws._lines(path) or []
+        for s, e, _ in ranges:
+            if s <= len(lines):
+                total += len(ws._view(path, s, e, lines))
+    return total
+
+
+def _pack_files(tools, specs, limit=None):
+    """The text files --pack would open: [(rel, chars, lines)], total. Folders skip dot-dirs, node_modules,
+    __pycache__, off-limits paths and files over PACK_FILE_MAX. With `limit`, stops early and returns
+    (None, total) once the total passes it, or (None, None) once PACK_SCAN_MAX files were looked at."""
+    from .config import PACK_EXT, PACK_FILE_MAX, PACK_SCAN_MAX
+    out, total, scanned = [], 0, 0
     for spec in specs:
         p, r = tools._path(spec)
         if p.is_file():
-            cands = [p]
+            cands, folder = [p], False
         elif p.is_dir():
-            cands = sorted(f for f in p.rglob("*") if f.is_file() and f.suffix in PACK_EXT
-                           and not any(x.startswith(".") or x in ("node_modules", "__pycache__")
-                                       for x in f.relative_to(p).parts[:-1]))
+            cands, folder = [], True
+            for d, dirs, files in os.walk(p):
+                dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x not in _SKIP_DIRS)
+                cands += [_Path(d) / f for f in sorted(files) if os.path.splitext(f)[1] in PACK_EXT]
+                scanned += len(files)
+                if limit is not None and scanned > PACK_SCAN_MAX:
+                    return None, None
         else:
             raise ValueError("pack %s: not found" % spec)
         for f in cands:
             try:
                 rel = tools._path(f.relative_to(tools.root).as_posix())[1]
+                if folder and f.stat().st_size > PACK_FILE_MAX * 4:
+                    continue        # far too big however it decodes: don't read it at all
                 text = f.read_text(encoding="utf-8", errors="replace")
             except (ValueError, OSError):
                 continue            # off-limits (secrets/data) or unreadable: never packed
-            if p.is_dir() and len(text) > PACK_FILE_MAX:
+            if folder and len(text) > PACK_FILE_MAX:
                 continue
-            n = max(1, len(text.splitlines()))
-            ws.open(rel, 1, n, 0)
-            tools.seen.add(rel)
-            out.append((rel, len(text)))
-            total += len(text)
-    if total > WORKSPACE_BUDGET * 0.9:
-        raise ValueError("pack: %dK chars is over 90%% of the %dK workspace; pack less" % (total // 1000, WORKSPACE_BUDGET // 1000))
-    return out
+            n_lines = max(1, len(text.splitlines()))
+            out.append((rel, len(text), n_lines))
+            total += _view_chars(rel, text, n_lines)
+            if limit is not None and total > limit:
+                return None, total
+    return out, total
+
+
+def _open_packed(tools, ws, files):
+    for rel, _n, lines in files:
+        ws.open(rel, 1, lines, 0)
+        tools.seen.add(rel)
+    return [(rel, n) for rel, n, _ in files]
+
+
+def _pack(tools, ws, specs):
+    """--pack PATH (file or folder, repeatable): open each text file whole in WORKSPACE before turn 1."""
+    from .config import WORKSPACE_BUDGET
+    files, total = _pack_files(tools, specs)
+    limit = max(0, int(WORKSPACE_BUDGET * 0.9) - _ws_open_chars(ws))
+    if total > limit:   # too big to send whole: read as needed instead of failing the job
+        return None, "not packed: %dK chars is over 90%% of the %dK workspace; reading as needed" % (
+            total // 1000, WORKSPACE_BUDGET // 1000)
+    packed = _open_packed(tools, ws, files)
+    return packed, "packed %d files, %dK chars" % (len(packed), total // 1000)
+
+
+def _auto_pack(tools, ws, write):
+    """pack="auto": the whole folder up front if it fits under AUTO_PACK_WRITE (write jobs) or AUTO_PACK_READ
+    of the workspace; otherwise nothing, and the job reads as it goes. -> (packed list or None, progress line)."""
+    from .config import AUTO_PACK_READ, AUTO_PACK_WRITE, WORKSPACE_BUDGET
+    share = AUTO_PACK_WRITE if write else AUTO_PACK_READ
+    limit = max(0, int(WORKSPACE_BUDGET * share) - _ws_open_chars(ws))
+    files, total = _pack_files(tools, ["."], limit=limit)
+    if files is None:
+        if total is None:
+            return None, "not packed: too many files; reading as needed"
+        return None, "not packed: folder is over %dK chars (%d%% of the workspace for %s jobs); reading as needed" % (
+            limit // 1000, share * 100, "write" if write else "read")
+    if not files:
+        return None, None
+    packed = _open_packed(tools, ws, files)
+    return packed, "packed %d files, %dK chars (auto)" % (len(packed), total // 1000)
 
 
 def _pad_update(pad, v, n_items):
@@ -288,9 +349,11 @@ def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, p
         if "error" in out:
             raise ValueError("preload %s: %s" % (p, out["error"]))
         ws.open(out["path"], out["start"], out["end"], 0)
-    if pack:            # packed files/folders: opened whole before turn 1, so it never spends turns reading them
-        packed = _pack(tools, ws, pack)
-        say_pack = "packed %d files, %dK chars" % (len(packed), sum(n for _, n in packed) // 1000)
+    packed = None
+    if pack == "auto":  # whole folder up front when it fits (see AUTO_PACK_* in config.py), else read as needed
+        packed, say_pack = _auto_pack(tools, ws, write)
+    elif pack:          # packed files/folders: opened whole before turn 1, so it never spends turns reading them
+        packed, say_pack = _pack(tools, ws, pack)
     else:
         say_pack = None
     logp = os.path.join(RUNS, rid + ".jsonl")
@@ -308,6 +371,9 @@ def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, p
                "stats": dict(stats, prompt_chars_max=max(stats["prompt_chars"] or [0]),
                              prompt_chars=None)}
         res["stats"].pop("prompt_chars")
+        res["stats"]["packed_chars"] = sum(n for _, n in packed or [])
+        if say_pack:
+            res["pack"] = say_pack
         if names:
             res["notes"] = ",".join(names)
             res["suggested_notes"] = [" ".join(str(r).split())[:200] for r in (remember or [])

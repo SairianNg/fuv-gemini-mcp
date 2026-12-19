@@ -56,8 +56,25 @@ for bad, why in [('{"tools": [{"tool": "write", "args": {"content": "x" y"}}]}',
                  ('{"tools": [{"tool": "write", "args": {"content": "x"}}]}', "needs: filePath"), ("", "empty"), ('{"tools": []}', "no \"final\"")]:
     st, r = ask(bad, '{"final": "ok"}')
     ok(st == 200 and len(asked) == 2 and why in asked[1][0], "bad reply is asked again, saying why: " + why)
-st, r = ask("", "", ""); ok(st == 502 and "3 tries" in r["error"]["message"], "gives up after 3 tries with a clear error")
-st, r = ask(RuntimeError("HTTP 429: slow down")); ok(st == 502 and "429" in r["error"]["message"], "Gemini's error is passed on")
+st, r = ask("", "", ""); ok(st == 200 and r["choices"][0]["finish_reason"] == "stop" and "3 tries" in r["choices"][0]["message"]["content"] and "fuv-gemini doctor" in r["choices"][0]["message"]["content"], "gives up after 3 tries with a friendly message")
+st, r = ask(RuntimeError("HTTP 429: slow down")); ok(st == 200 and r["choices"][0]["finish_reason"] == "stop" and "429" in r["choices"][0]["message"]["content"] and "fuv-gemini doctor" in r["choices"][0]["message"]["content"], "Gemini's error becomes a friendly reply")
+
+for err, expect, label in [
+    (RuntimeError("network error after 3 tries: down"), "can't reach Google", "network error"),
+    (RuntimeError("Not signed in. Run: fuv-gemini login"), "fuv-gemini login", "not signed in"),
+    (RuntimeError("HTTP 401: expired"), "fuv-gemini login", "HTTP 401"),
+    (RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings"), "\u26a0 Gemini used saved memory", "saved memories"),
+    (RuntimeError("boom"), "fuv-gemini hit a problem: boom", "other error"),
+]:
+    st, r = ask(err)
+    m = r["choices"][0]
+    ok(st == 200 and m["finish_reason"] == "stop" and "tool_calls" not in m["message"] and m["message"]["content"].startswith("\u26a0") and expect in m["message"]["content"], "friendly non-stream: " + label)
+    asked.clear(); replies[:] = [err]
+    st, raw = call({"model": "neon", "messages": USER, "tools": TOOLS, "stream": True})
+    ev = [json.loads(l[6:]) for l in raw.split("\n") if l.startswith("data: {")]
+    text = "".join((e.get("choices") or [{}])[0].get("delta", {}).get("content", "") for e in ev)
+    fin = [e["choices"][0]["finish_reason"] for e in ev if e.get("choices") and e["choices"][0]["finish_reason"]]
+    ok(st == 200 and not any("error" in e for e in ev) and text.startswith("\u26a0") and expect in text and fin == ["stop"] and raw.rstrip().endswith("data: [DONE]"), "friendly stream: " + label)
 
 big = RuntimeError('HTTP 400: "reason": "PROMPT_TOO_LARGE", "domain": "d')
 st, r = ask(big); ok(st == 400 and r["error"]["code"] == "context_length_exceeded" and "prompt is too long" in r["error"]["message"], "too-long chat: the words OpenCode knows")
@@ -83,7 +100,7 @@ ev = [json.loads(l[6:]) for l in raw.split("\n") if l.startswith("data: {")]
 ok(raw.count(": waiting") >= 2 and raw.rstrip().endswith("data: [DONE]"), "stream: stays alive while waiting, ends properly")
 ok(ev[1]["choices"][0]["delta"]["tool_calls"][0]["function"]["name"] == "write" and ev[2]["choices"][0]["finish_reason"] == "tool_calls" and ev[3]["usage"], "stream: tool call, finish, usage")
 replies[:] = [RuntimeError("boom")]
-st, raw = call({"model": "neon", "messages": USER, "tools": TOOLS, "stream": True}); ok('"message": "boom"' in raw, "stream: error is passed on")
+st, raw = call({"model": "neon", "messages": USER, "tools": TOOLS, "stream": True}); ok("fuv-gemini hit a problem: boom" in raw and '"finish_reason": "stop"' in raw, "stream: friendly error reply")
 
 import base64, shutil, struct, tempfile, zlib
 from fuv_gemini import pictures as P
@@ -121,6 +138,35 @@ finally:
     P.sys.platform, P.subprocess.run, P.shutil.which = real_platform, real_run, real_which
 os.utime(os.path.join(tmp, saved[0]), (1, 1)); P.clean(); ok(saved[0] not in os.listdir(tmp), "old attachments are deleted")
 shutil.rmtree(tmp); P._dir = real_dir
+
+# --- OpenCode shortened the chat right after a final answer and sent its automatic "Continue"
+CONT = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
+after = USER + [{"role": "assistant", "content": "Done: a.txt is made."}, {"role": "user", "content": CONT}]
+st, j = ask(messages=after)
+ok(st == 200 and j["choices"][0]["message"]["content"] == S.ALREADY_DONE and j["choices"][0]["finish_reason"] == "stop" and not asked,
+   "auto Continue after a final answer: answered at once, no Gemini call")
+ok(j["usage"]["total_tokens"] == 0, "  ...and reports 0 tokens, so OpenCode doesn't shorten again")
+mid = USER + [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"filePath\": \"a\"}"}}]},
+              {"role": "tool", "tool_call_id": "c1", "content": "hello"}, {"role": "user", "content": CONT}]
+st, j = ask('{"final": "carried on"}', messages=mid)
+ok(st == 200 and j["choices"][0]["message"]["content"] == "carried on" and len(asked) == 1, "auto Continue in the middle of work: Gemini carries on")
+media = USER + [{"role": "assistant", "content": "Done."}, {"role": "user", "content": [{"type": "text", "text": "The previous request exceeded the provider's size limit...\n\n" + CONT}]}]
+st, j = ask(messages=media)
+ok(j["choices"][0]["message"]["content"] == S.ALREADY_DONE and not asked, "auto Continue as text parts, with OpenCode's longer media note: still recognised")
+own = USER + [{"role": "assistant", "content": "Done."}, {"role": "user", "content": "Continue please, also add b.txt"}]
+st, j = ask('{"final": "added b"}', messages=own)
+ok(j["choices"][0]["message"]["content"] == "added b" and len(asked) == 1, "the user's own 'continue' message still goes to Gemini")
+st, j = ask("plain", messages=after, tools=[])
+ok(len(asked) == 1, "a request without tools is never short-cut")
+
+# --- many calls in one reply are passed on whole. (19 Dec: pushing harder for grouping in the rules, or capping
+# it at 8 reads, made OpenCode jobs on 26 files no better or up to 75% more requests: Neon groups on its own.)
+eight = json.dumps({"tools": [{"tool": "read", "args": {"filePath": "f%d.py" % i}} for i in range(8)]})
+st, j = ask(eight)
+ok("Put several tools in one reply only if none needs another's result" in asked[0][0], "rules allow several tools per reply, without a cap")
+calls = j["choices"][0]["message"].get("tool_calls") or []
+ok(st == 200 and [json.loads(c["function"]["arguments"])["filePath"] for c in calls] == ["f%d.py" % i for i in range(8)] and len({c["id"] for c in calls}) == 8,
+   "8 reads in one reply reach OpenCode as 8 calls, in order, each with its own id")
 
 asked.clear()
 B = {"model": "neon", "messages": USER}

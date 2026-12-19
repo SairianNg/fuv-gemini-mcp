@@ -1,0 +1,207 @@
+"""Offline tests for fuv-gemini doctor and fuv-gemini login."""
+import contextlib, io, json, os, sys, tempfile, urllib.error
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from fuv_gemini import auth, cli, config, doctor as D, transport
+
+fails = []
+
+
+def ok(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+class _FakeResp:
+    def __init__(self, payload):
+        self._raw = json.dumps(payload).encode()
+    def read(self): return self._raw
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+
+
+def _http_err(code):
+    return urllib.error.HTTPError("https://example.invalid", code, "HTTP %d" % code, {}, io.BytesIO(b""))
+
+
+def _forbid(*a, **kw):
+    raise AssertionError("doctor must never call auth.token() or auth.auto_login()")
+
+
+def run_doctor(**overrides):
+    saved = {
+        "url": config.URL,
+        "project": config.PROJECT,
+        "which": D.shutil.which,
+        "print_token": auth._print_token,
+        "login_warning": auth.login_warning,
+        "token": auth.token,
+        "auto_login": auth.auto_login,
+        "open": transport._open,
+        "urlopen": D.urllib.request.urlopen,
+        "editors": D._editor_paths,
+    }
+    try:
+        config.URL = overrides.get("url", "https://example.invalid/v1/assistants/default:streamAssist")
+        config.PROJECT = "test-project"
+        D.shutil.which = overrides.get("which", lambda x: "/usr/bin/gcloud")
+        auth._print_token = overrides.get("print_token", lambda: "secret-token-value")
+        auth.login_warning = overrides.get("login_warning", lambda: None)
+        auth.token = _forbid
+        auth.auto_login = _forbid
+        transport._open = overrides.get("open", lambda req, timeout=0: _FakeResp({"modelConfigs": {}}))
+        D.urllib.request.urlopen = overrides.get("urlopen", lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}))
+        D._editor_paths = overrides.get("editors", lambda: [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = D.doctor(overrides.get("port", 8799))
+        return rc, buf.getvalue()
+    finally:
+        config.URL = saved["url"]
+        config.PROJECT = saved["project"]
+        D.shutil.which = saved["which"]
+        auth._print_token = saved["print_token"]
+        auth.login_warning = saved["login_warning"]
+        auth.token = saved["token"]
+        auth.auto_login = saved["auto_login"]
+        transport._open = saved["open"]
+        D.urllib.request.urlopen = saved["urlopen"]
+        D._editor_paths = saved["editors"]
+
+
+# 1. All ok -> exit 0, never prints token, never calls auth.token()/auto_login()
+rc, out = run_doctor()
+ok(rc == 0 and "FIX" not in out and "ok   settings" in out and "ok   gcloud" in out and "ok   signed in" in out and "ok   Google reachable" in out and "ok   fuv-gemini serve is running on port 8799" in out, "doctor: all ok exits 0")
+ok("secret-token-value" not in out, "doctor: never prints the token")
+
+# 2. HTTP 403 from Google still counts as reachable; login_warning is a note, not a failure
+rc, out = run_doctor(open=lambda req, timeout=0: (_ for _ in ()).throw(_http_err(403)),
+                     login_warning=lambda: "signed in 11.0 h ago")
+ok(rc == 0 and "ok   Google reachable" in out and "note signed in 11.0 h ago" in out, "doctor: 403 is reachable and login_warning is a note")
+
+# 3. Signed out -> FIX line and exit 1, Google check skipped
+google_called = []
+rc, out = run_doctor(print_token=lambda: "", open=lambda req, timeout=0: google_called.append(1))
+ok(rc == 1 and "FIX  signed out: run fuv-gemini login" in out and not google_called, "doctor: signed out prints FIX and exits 1")
+
+# 4. Serve down -> FIX line and exit 1
+rc, out = run_doctor(urlopen=lambda url, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("refused")), port=9000)
+ok(rc == 1 and "FIX  fuv-gemini serve is not running on port 9000" in out, "doctor: serve down prints FIX and exits 1")
+
+# 5. Another program on the serve port -> distinct FIX line
+rc, out = run_doctor(urlopen=lambda url, timeout=0: _FakeResp({"data": [{"id": "other"}]}))
+ok(rc == 1 and "another program" in out, "doctor: non-fuv server on port is identified")
+
+# 6. Network error reaching Google -> FIX line
+rc, out = run_doctor(open=lambda req, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("offline")))
+ok(rc == 1 and "FIX  can't reach Google: check your internet connection" in out, "doctor: network error prints FIX")
+
+# 7. Editor config check (notes only, never causes failure)
+with tempfile.TemporaryDirectory() as td:
+    cfg = os.path.join(td, "opencode.jsonc")
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write('// comment\n{"baseURL": "http://127.0.0.1:8799/v1"}\n')
+    rc, out = run_doctor(editors=lambda: [("OpenCode", cfg)])
+    ok(rc == 0 and "points at 127.0.0.1:8799" in out, "doctor: editor config pointing at serve port")
+    rc, out = run_doctor(port=8800, editors=lambda: [("OpenCode", cfg)])
+    ok(rc == 0 and "does not point at 127.0.0.1:8800" in out, "doctor: editor config mismatch is a note, not a failure")
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write('{"api_url": "http://localhost:8799/v1"}\n')
+    rc, out = run_doctor(editors=lambda: [("Zed", cfg)])
+    ok(rc == 0 and "points at 127.0.0.1:8799" in out and "does not" not in out, "doctor: localhost:PORT counts as pointing at serve")
+
+# 8. CLI login and doctor argument parsing (with sign-in faked; never runs real gcloud)
+saved_auto = auth.auto_login
+saved_pt = auth._print_token
+saved_argv = sys.argv[:]
+saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")
+saved_doc = cli.doctor
+try:
+    calls = []
+    os.environ["FUV_GEMINI_AUTO_LOGIN"] = "0"
+    def fake_auto(why, force=False):
+        calls.append((why, force))
+        return True
+    auth.auto_login = fake_auto
+    auth._print_token = lambda: "tok-after-login"
+    sys.argv = ["fuv-gemini", "login"]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            cli.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    ok(code == 0 and calls == [("signing in", True)] and buf.getvalue().strip() == "signed in", "cli login: calls auto_login(force=True) and exits 0")
+
+    auth._print_token = lambda: ""
+    sys.argv = ["fuv-gemini", "login"]
+    err_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err_buf):
+            cli.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    ok(code == 1 and "no access token" in err_buf.getvalue(), "cli login: exits 1 when no token after sign-in")
+
+    sys.argv = ["fuv-gemini", "login", "--bogus"]
+    try:
+        cli.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    ok(isinstance(code, str) and "usage: fuv-gemini login" in code, "cli login: rejects extra args")
+
+    doc_ports = []
+    cli.doctor = lambda p: (doc_ports.append(p) or 0)
+    sys.argv = ["fuv-gemini", "doctor", "--port", "9123"]
+    try:
+        cli.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    ok(code == 0 and doc_ports == [9123], "cli doctor: passes --port to doctor()")
+finally:
+    auth.auto_login = saved_auto
+    auth._print_token = saved_pt
+    sys.argv = saved_argv
+    cli.doctor = saved_doc
+    if saved_env is None:
+        os.environ.pop("FUV_GEMINI_AUTO_LOGIN", None)
+    else:
+        os.environ["FUV_GEMINI_AUTO_LOGIN"] = saved_env
+
+# 9. auto_login(force=True) ignores FUV_GEMINI_AUTO_LOGIN=0
+saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")
+saved_desktop = auth._desktop_env
+saved_run = auth._run_login
+saved_lock = auth._Lock
+class _NoLock:
+    def __init__(self, p): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+try:
+    os.environ["FUV_GEMINI_AUTO_LOGIN"] = "0"
+    auth._desktop_env = lambda: {"DISPLAY": ":0"}
+    ran = []
+    auth._run_login = lambda env: (ran.append(True) or 0)
+    auth._Lock = _NoLock
+    ok(auth.auto_login("test") is False and not ran, "auto_login(force=False) respects FUV_GEMINI_AUTO_LOGIN=0")
+    with contextlib.redirect_stderr(io.StringIO()):
+        res = auth.auto_login("test", force=True)
+    ok(res is True and ran == [True], "auto_login(force=True) runs even when FUV_GEMINI_AUTO_LOGIN=0")
+finally:
+    auth._desktop_env = saved_desktop
+    auth._run_login = saved_run
+    auth._Lock = saved_lock
+    if saved_env is None:
+        os.environ.pop("FUV_GEMINI_AUTO_LOGIN", None)
+    else:
+        os.environ["FUV_GEMINI_AUTO_LOGIN"] = saved_env
+
+ok(auth.LOGIN_HINT == "fuv-gemini login", "auth.LOGIN_HINT is 'fuv-gemini login'")
+
+print("\n%d FAILED" % len(fails) if fails else "\nALL PASS")
+sys.exit(bool(fails))

@@ -5,6 +5,7 @@ Standard library only. Public API:
   - shrink(path) -> (rgb, w, h) or None
   - encode(rgb, w, h) -> str
   - prompt(rgb, w, h) -> str
+  - close_up(path, area, question) -> prompt for a sharp look at one part, or None
 """
 import base64, math, os, re, shutil, struct, subprocess, sys, tempfile, zlib
 
@@ -13,6 +14,14 @@ TARGET_PIXELS = 5760  # 96x60 for 16:10; tuned via calls.log
 MAX_COLORS = 28
 MAX_PIXELS = 40_000_000
 SHRINK_TIMEOUT = 40
+# A close-up spends its characters on brightness (4 greys) and sends colour as a layer 4x smaller each way.
+# 19 Dec 2026, one screenshot: 14K characters took 115-135 s and 22K took 178 s; 27K and 49K timed out.
+CLOSE_PIXELS = 92_000
+CLOSE_CHARS = 14_000
+CLOSE_FULL = 9_000_000     # most pixels the whole picture is decoded to before the part is cut out
+GREYS, CHROMAS, CHROMA_STEP = 4, 10, 4
+MORE_GREYS, MORE_CHARS = (12, 8, 6), 10_000     # simple pictures get more greys, which keeps faint marks
+SOFT_GREYS, SOFT_SIZE, SOFT_GAIN = 16, .43, .7     # for soft pictures: more greys on fewer pixels, if that is this much closer
 
 _WIN_SHRINK_PS = r"""
 $ErrorActionPreference = 'Stop'
@@ -20,12 +29,13 @@ Add-Type -AssemblyName System.Drawing
 $img = [System.Drawing.Image]::FromFile($env:FUV_VISION_FILE)
 try {
   $W = [int]$img.Width; $H = [int]$img.Height
+  $target = [double]$env:FUV_VISION_PIXELS
   if ($W -le 0 -or $H -le 0 -or ([double]$W * [double]$H) -gt 40000000) { exit 2 }
-  if ($W * $H -le 5760) { $w = $W; $h = $H } else {
-    $scale = [Math]::Sqrt(5760.0 / ($W * $H))
+  if ($W * $H -le $target) { $w = $W; $h = $H } else {
+    $scale = [Math]::Sqrt($target / ($W * $H))
     $w = [Math]::Max(16, [Math]::Min($W, [int][Math]::Round($W * $scale)))
     $h = [Math]::Max(16, [Math]::Min($H, [int][Math]::Round($H * $scale)))
-    $cap = [int](5760 * 1.15)
+    $cap = [int]($target * 1.15)
     while ($w * $h -gt $cap -and ($w -gt 16 -or $h -gt 16)) {
       if ($w -ge $h -and $w -gt 16) { $w-- } elseif ($h -gt 16) { $h-- } else { break }
     }
@@ -37,7 +47,9 @@ try {
       $g.Clear([System.Drawing.Color]::White)
       $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
       $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-      $g.DrawImage($img, 0, 0, $w, $h)
+      $ia = New-Object System.Drawing.Imaging.ImageAttributes
+      $ia.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)     # or the edges fade into the background
+      $g.DrawImage($img, (New-Object System.Drawing.Rectangle(0, 0, $w, $h)), 0, 0, $img.Width, $img.Height, [System.Drawing.GraphicsUnit]::Pixel, $ia)
     } finally { $g.Dispose() }
     $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
     $bd = $dst.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
@@ -53,16 +65,16 @@ try {
 """
 
 
-def grid_size(W, H):
+def grid_size(W, H, target=TARGET_PIXELS):
     """Return (w, h) to shrink a W x H image to, preserving aspect ratio."""
     W = max(1, int(W))
     H = max(1, int(H))
-    if W * H <= TARGET_PIXELS:
+    if W * H <= target:
         return W, H
-    scale = math.sqrt(TARGET_PIXELS / (W * H))
+    scale = math.sqrt(target / (W * H))
     w = max(16, min(W, int(round(W * scale))))
     h = max(16, min(H, int(round(H * scale))))
-    while w * h > int(TARGET_PIXELS * 1.15) and (w > 16 or h > 16):
+    while w * h > int(target * 1.15) and (w > 16 or h > 16):
         if w >= h and w > 16:
             w -= 1
         elif h > 16:
@@ -87,7 +99,7 @@ def _run(cmd, env=None):
         return None
 
 
-def _shrink_windows(path):
+def _shrink_windows(path, target=TARGET_PIXELS):
     fd, out_path = tempfile.mkstemp(prefix='fuv-vision-', suffix='.raw')
     os.close(fd)
     try:
@@ -95,7 +107,7 @@ def _shrink_windows(path):
             'powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand',
             base64.b64encode(_WIN_SHRINK_PS.encode('utf-16-le')).decode(),
         ]
-        r = _run(cmd, {'FUV_VISION_FILE': path, 'FUV_VISION_OUT': out_path})
+        r = _run(cmd, {'FUV_VISION_FILE': path, 'FUV_VISION_OUT': out_path, 'FUV_VISION_PIXELS': str(target)})
         if r is None or r.returncode != 0:
             return None
         parts = r.stdout.decode('utf-8', 'replace').strip().split()
@@ -149,17 +161,17 @@ def _parse_bmp(data, expected_w, expected_h):
         src_y = y if top_down else (bh - 1 - y)
         src = offset + src_y * row_bytes
         dst = y * bw * 3
-        if bpp == 24:
-            row = data[src:src + bw * 3]
-            rgb[dst:dst + bw * 3:3] = row[2::3]
-            rgb[dst + 1:dst + bw * 3:3] = row[1::3]
-            rgb[dst + 2:dst + bw * 3:3] = row[0::3]
+        row = data[src:src + bw * step]
+        if bpp == 24 or comp == 0 or row[3::4].count(255) == bw:
+            rgb[dst:dst + bw * 3:3] = row[2::step]
+            rgb[dst + 1:dst + bw * 3:3] = row[1::step]
+            rgb[dst + 2:dst + bw * 3:3] = row[0::step]
         else:
             for x in range(bw):
                 p = src + x * 4
                 b, g, r, a = data[p], data[p + 1], data[p + 2], data[p + 3]
                 d = dst + x * 3
-                if comp == 0 or a == 255:
+                if a == 255:
                     rgb[d], rgb[d + 1], rgb[d + 2] = r, g, b
                 else:
                     rgb[d] = (r * a + 255 * (255 - a) + 127) // 255
@@ -168,7 +180,7 @@ def _parse_bmp(data, expected_w, expected_h):
     return bytes(rgb), bw, bh
 
 
-def _shrink_macos(path):
+def _shrink_macos(path, target=TARGET_PIXELS):
     if not shutil.which('sips'):
         return None
     r = _run(['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', path])
@@ -182,7 +194,7 @@ def _shrink_macos(path):
     W, H = int(mw.group(1)), int(mh.group(1))
     if W <= 0 or H <= 0 or W * H > MAX_PIXELS:
         return None
-    w, h = grid_size(W, H)
+    w, h = grid_size(W, H, target)
     fd, bmp_path = tempfile.mkstemp(prefix='fuv-vision-', suffix='.bmp')
     os.close(fd)
     try:
@@ -198,7 +210,7 @@ def _shrink_macos(path):
             pass
 
 
-def _shrink_linux(path):
+def _shrink_linux(path, target=TARGET_PIXELS):
     if shutil.which('ffmpeg') and shutil.which('ffprobe'):
         r = _run(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
                   '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', path])
@@ -207,7 +219,7 @@ def _shrink_linux(path):
             if m:
                 W, H = int(m.group(1)), int(m.group(2))
                 if 0 < W and 0 < H and W * H <= MAX_PIXELS:
-                    w, h = grid_size(W, H)
+                    w, h = grid_size(W, H, target)
                     r2 = _run(['ffmpeg', '-v', 'error', '-noautorotate', '-i', path,
                                '-vf', f'scale={w}:{h}:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
                     if r2 is not None and r2.returncode == 0 and len(r2.stdout) >= w * h * 3:
@@ -223,7 +235,7 @@ def _shrink_linux(path):
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                 W, H = int(parts[0]), int(parts[1])
                 if 0 < W and 0 < H and W * H <= MAX_PIXELS:
-                    w, h = grid_size(W, H)
+                    w, h = grid_size(W, H, target)
                     cv_cmd = [magick] if magick else [convert]
                     cv_cmd += [path, '-background', 'white', '-alpha', 'remove', '-alpha', 'off',
                                '-resize', f'{w}x{h}!', '-depth', '8', 'rgb:-']
@@ -233,7 +245,7 @@ def _shrink_linux(path):
     return None
 
 
-def _shrink_png_pure(path):
+def _shrink_png_pure(path, target=TARGET_PIXELS):
     with open(path, 'rb') as f:
         data = f.read()
     if len(data) < 33 or data[:8] != b'\x89PNG\r\n\x1a\n':
@@ -342,7 +354,7 @@ def _shrink_png_pure(path):
                     rgb_full[d + 1] = (g * a + 255 * (255 - a) + 127) // 255
                     rgb_full[d + 2] = (b * a + 255 * (255 - a) + 127) // 255
 
-    w, h = grid_size(W, H)
+    w, h = grid_size(W, H, target)
     if w == W and h == H:
         return bytes(rgb_full), w, h
     out = bytearray(w * h * 3)
@@ -404,21 +416,42 @@ def _upright(rgb, w, h, o):
     return b''.join(b''.join(r) for r in rows), len(rows[0]), len(rows)
 
 
-def shrink(path):
-    """Decode and shrink an image at path to (rgb_bytes, w, h), or None on any failure."""
+def _raw_box(area, o):
+    """Where an upright area (left, top, right, bottom, each 0-1) sits in the file before _upright turns it."""
+    x0, y0, x1, y1 = area
+    if o in (3, 4, 7, 8):
+        y0, y1 = 1 - y1, 1 - y0
+    if o in (2, 3, 6, 7):
+        x0, x1 = 1 - x1, 1 - x0
+    return (y0, x0, y1, x1) if o >= 5 else (x0, y0, x1, y1)
+
+
+def _crop(rgb, w, h, box):
+    x0, y0 = min(w - 1, int(box[0] * w)), min(h - 1, int(box[1] * h))
+    x1, y1 = max(x0 + 1, min(w, math.ceil(box[2] * w))), max(y0 + 1, min(h, math.ceil(box[3] * h)))
+    return b''.join(rgb[(y * w + x0) * 3:(y * w + x1) * 3] for y in range(y0, y1)), x1 - x0, y1 - y0
+
+
+def shrink(path, target=TARGET_PIXELS, area=None):
+    """Decode and shrink an image at path to (rgb_bytes, w, h), or None on any failure.
+    With an area (left, top, right, bottom, each 0-1), cut that part out; target still counts the whole picture."""
     try:
         if sys.platform == 'win32':
-            res = _shrink_windows(path)
+            res = _shrink_windows(path, target)
         elif sys.platform == 'darwin':
-            res = _shrink_macos(path)
+            res = _shrink_macos(path, target)
         else:
-            res = _shrink_linux(path)
+            res = _shrink_linux(path, target)
         if res is None:
-            return _shrink_png_pure(path)
+            res = _shrink_png_pure(path, target)
+            if res is None:
+                return None
         try:
             turn = _orientation(path)
         except (struct.error, OSError):
             turn = 1                                # a damaged tag: leave the picture as it is
+        if area:
+            res = _crop(*res, _raw_box(area, turn))
         return _upright(*res, turn)
     except Exception:
         return None
@@ -572,3 +605,140 @@ def prompt(rgb, w, h):
         f'3. Main colors with exact hex from P (distinguish off-white from #ffffff).\n'
         f'4. Visual defects: misalignment, overlap/protrusion, clipping, or missing/low-contrast items (compare repeated elements).'
     )
+
+
+def _greys(rgb, n=GREYS):
+    """Brightness of each pixel, cut down to n levels (k-means on the histogram)."""
+    luma = [(299 * r + 587 * g + 114 * b + 500) // 1000 for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3])]
+    hist = [0] * 256
+    for v in luma:
+        hist[v] += 1
+    used = [v for v in range(256) if hist[v]]
+    lo, hi = used[0], used[-1]
+    cent = sorted({round(lo + (hi - lo) * (2 * i + 1) / (2 * n)) for i in range(n)})
+    weight = [c ** .5 for c in hist]        # so a big flat background doesn't take two of the levels
+    for _ in range(8):
+        near = [min(range(len(cent)), key=lambda i: abs(cent[i] - v)) for v in range(256)]
+        for i in range(len(cent)):
+            tot = sum(weight[v] for v in range(256) if near[v] == i)
+            if tot:
+                cent[i] = round(sum(v * weight[v] for v in range(256) if near[v] == i) / tot)
+    lut = [cent[min(range(len(cent)), key=lambda i: abs(cent[i] - v))] for v in range(256)]
+    return bytes(lut[v] for v in luma)
+
+
+def _chroma(rgb, w, h, n=CHROMAS, step=CHROMA_STEP):
+    """A colour layer step times smaller each way, as (0, Cb, Cr) pixels. Colours are picked by how different
+    they are, not by how much area they fill, so a small orange label keeps its colour."""
+    cw, ch = -(-w // step), -(-h // step)
+    pts = []
+    for cy in range(ch):
+        for cx in range(cw):
+            r = g = b = cnt = 0
+            for y in range(cy * step, min(h, (cy + 1) * step)):
+                row = rgb[(y * w + cx * step) * 3:(y * w + min(w, (cx + 1) * step)) * 3]
+                r += sum(row[::3]); g += sum(row[1::3]); b += sum(row[2::3]); cnt += len(row) // 3
+            r, g, b = r / cnt, g / cnt, b / cnt
+            pts.append((128 - .168736 * r - .331264 * g + .5 * b, 128 + .5 * r - .418688 * g - .081312 * b))
+    def far(p, c):
+        return (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2
+    cent = [(sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))]
+    gap = [far(p, cent[0]) for p in pts]
+    while len(cent) < n and max(gap) > 4:          # closer than 2 steps: the same colour to the eye
+        cent.append(pts[gap.index(max(gap))])
+        gap = [min(d, far(p, cent[-1])) for d, p in zip(gap, pts)]
+    for _ in range(4):
+        near = [min(range(len(cent)), key=lambda i: far(p, cent[i])) for p in pts]
+        for i in range(len(cent)):
+            mine = [p for p, k in zip(pts, near) if k == i]
+            if mine:
+                cent[i] = (sum(p[0] for p in mine) / len(mine), sum(p[1] for p in mine) / len(mine))
+    flat = [bytes((0, min(255, round(u)), min(255, round(v)))) for u, v in cent]
+    return b''.join(flat[k] for k in near), cw, ch
+
+
+def _close_prompt(rgb, w, h, question, greys=GREYS):
+    grey = bytes(v for v in _greys(rgb, greys) for _ in range(3))
+    c, cw, ch = _chroma(rgb, w, h)
+    fw = 14 if w >= h else max(5, round(14 * w / h, 1))
+    return (
+        'Run Python to render this picture with matplotlib, call plt.show(), then describe what you see. '
+        'G is the sharp greyscale picture; C is a small colour layer (0,Cb,Cr). The code joins them.\n'
+        '```python\n'
+        'import re, numpy as np, matplotlib.pyplot as plt\n'
+        'def rows(t, w):\n'
+        '    D = t.strip().splitlines()\n'
+        '    P = {a: [int(b[i:i+2],16) for i in (0,2,4)] for a,b in (x.split("=") for x in D[0].split())}\n'
+        '    R, d = [], next(iter(P.values()))\n'
+        '    for s in D[1:]:\n'
+        '        if not s: continue\n'
+        '        if s[0]=="=" and R: R += [R[-1]]*(int(s[1:]) if len(s)>1 else 1)\n'
+        '        else:\n'
+        '            r = [P.get(c,d) for c,n in re.findall(r"([A-Za-z])(\\d*)",s) for _ in range(int(n) if n else 1)]\n'
+        '            R.append((r+[r[-1] if r else d]*w)[:w])\n'
+        '    return np.array(R, float)\n'
+        f'G = rows("""\n{encode(grey, w, h)}\n""", {w})\n'
+        f'C = rows("""\n{encode(c, cw, ch)}\n""", {cw})\n'
+        f'y = G[:,:,0]; c = C.repeat({CHROMA_STEP},0).repeat({CHROMA_STEP},1)[:len(y),:{w}] - 128\n'
+        'c = np.pad(c, ((0,len(y)-len(c)),(0,0),(0,0)), mode="edge")\n'
+        'img = np.clip(np.dstack([y+1.402*c[:,:,2], y-.344*c[:,:,1]-.714*c[:,:,2], y+1.772*c[:,:,1]]),0,255).astype(np.uint8)\n'
+        f'plt.figure(figsize=({fw},{round(fw * h / w, 2)})); plt.imshow(img,interpolation="nearest")\n'
+        'plt.axis("off"); plt.tight_layout(pad=0); plt.show()\n'
+        '```\n'
+        'This is a close-up cut out of a bigger picture. Describe it concisely for a coding agent that cannot see it '
+        '(no follow-up questions). Things cut off at the outer edge, flat shades, jagged edges and colour spilling a '
+        'little around small items come from the copying and must not be reported as defects.\n'
+        'Soft things (smoke, fluid, glow, shadow, skin, cloth, blur) turn into flat patches with hard edges here. If the '
+        'patches are soft blobs rather than clear parts, describe their shape, colour and position, and give what it may be '
+        'only as a guess with the word "maybe"; never turn them into a character or an object.\n'
+        + (f'Answer this first: {question}\n' if question else '') +
+        '1. What it shows, and where each thing sits.\n'
+        '2. Every piece of text you can read, exactly. Mark letters you are unsure of; say "unreadable" instead of guessing '
+        'from colour or context.\n'
+        '3. Colours by name (exact shades are lost).\n'
+        '4. Visible defects or marks, with their position and rough size.'
+    )
+
+
+def _miss(got, small, greys):
+    """How far the brightness of `small`, drawn in so many greys, is from the sharper picture `got` (root mean square)."""
+    rgb, w, h = got
+    s, sw, sh = small
+    flat, tot = _greys(s, greys), 0
+    cols = [x * sw // w for x in range(w)]
+    for y in range(h):
+        row, at = rgb[y * w * 3:(y + 1) * w * 3], y * sh // h * sw
+        tot += sum(((299 * r + 587 * g + 114 * b) / 1000 - flat[at + x]) ** 2
+                   for r, g, b, x in zip(row[::3], row[1::3], row[2::3], cols))
+    return math.sqrt(tot / (w * h))
+
+
+def close_up(path, area, question=''):
+    """Prompt for a sharp look at one part of a picture: area is (left, top, right, bottom), each 0-1. None on failure."""
+    share = max(1e-6, (area[2] - area[0]) * (area[3] - area[1]))
+    limit = CLOSE_CHARS + 2500                    # 2500: the words and code around the picture
+    cut = lambda pixels: shrink(path, min(CLOSE_FULL, pixels / share), area)
+    pixels = CLOSE_PIXELS
+    for _ in range(6):
+        got = cut(pixels)
+        if got is None:
+            return None
+        p, greys = _close_prompt(*got, question), GREYS
+        if len(p) <= limit:
+            break
+        pixels = min(pixels, got[1] * got[2]) * max(.4, .9 * CLOSE_CHARS / len(p))
+    else:
+        return None
+    if len(p) < MORE_CHARS:
+        for n in MORE_GREYS:
+            q = _close_prompt(*got, question, greys=n)
+            if len(q) <= MORE_CHARS:
+                p, greys = q, n
+                break
+    if greys < SOFT_GREYS:                        # smoke, skies, skin: smooth shades say more than sharp edges
+        small = cut(got[1] * got[2] * SOFT_SIZE)
+        if small and _miss(got, small, SOFT_GREYS) < SOFT_GAIN * _miss(got, got, greys):
+            q = _close_prompt(*small, question, greys=SOFT_GREYS)
+            if len(q) <= limit:
+                return q
+    return p

@@ -103,7 +103,7 @@ def _urlopen_401_once(req, timeout=0):
     return _FakeResp([{"answer": {"state": "SUCCEEDED", "replies": [{"groundedContent": {"content": {"text": "hello"}}}]}}])
 
 
-urllib.request.urlopen = _urlopen_401_once
+transport._open = _urlopen_401_once
 out, _ = transport.ask("hi")
 ok(out == "hello", "ask succeeds after single 401 retry")
 ok(seen_auth == ["Bearer stale-1", "Bearer fresh-1"], "ask retries with refreshed token")
@@ -127,7 +127,7 @@ def _urlopen_models_401(req, timeout=0):
     return _FakeResp({"modelConfigs": {"gemini-2.5-pro": "MODEL_ENABLED"}})
 
 
-urllib.request.urlopen = _urlopen_models_401
+transport._open = _urlopen_models_401
 with contextlib.redirect_stdout(io.StringIO()):
     transport.list_models()
 ok(seen_auth == ["Bearer stale-3", "Bearer fresh-3"], "list_models retries once on 401")
@@ -142,7 +142,7 @@ def _urlopen_always_401(req, timeout=0):
     raise _http_err(401, '{"error":{"message":"still bad"}}')
 
 
-urllib.request.urlopen = _urlopen_always_401
+transport._open = _urlopen_always_401
 for fn, label in [(lambda: transport.ask("hi"), "ask"), (lambda: transport._assist_raw("hi", "pro"), "_assist_raw")]:
     _reset(["bad-1", "bad-2", "unused-3"])
     seen_auth.clear()
@@ -218,6 +218,42 @@ for fail_val, label in [(None, "gcloud non-zero"), (OSError("no gcloud"), "gclou
     ok(out_buf.getvalue() == "" and err_buf.getvalue() == "", "prefetch prints nothing on " + label)
 auth.auto_login = old_auto_login
 time.monotonic = _orig_monotonic
+
+# --- fuv-gemini login --phone: gcloud's no-browser sign-in, typed into this terminal
+class _TTY(io.StringIO):
+    def __init__(self, tty): super().__init__(); self._t = tty
+    def isatty(self): return self._t
+class _P:
+    made = []
+    def __init__(self, cmd, **kw): _P.made.append((cmd, kw)); self.pid = 1; self.killed = False
+    def wait(self, timeout=None):
+        if _P.mode == "slow" and not self.killed: raise auth.subprocess.TimeoutExpired("gcloud", timeout)
+        return 0 if _P.mode == "ok" else 1
+    def kill(self): self.killed = True
+real_popen, real_stdin, real_run = auth.subprocess.Popen, sys.stdin, auth.subprocess.run
+auth.subprocess.Popen = _P; auth.subprocess.run = lambda *a, **k: None
+try:
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        sys.stdin = _TTY(False); ok(auth.phone_login() is False and not _P.made, "--phone without a terminal: refuses, starts nothing")
+        sys.stdin = _TTY(True); _P.mode = "ok"
+        ok(auth.phone_login() is True, "--phone: sign-in finished -> True")
+        cmd, kw = _P.made[-1]
+        ok(cmd[-1] == "--no-launch-browser" and any(c.startswith("--login-config=") for c in cmd), "--phone runs gcloud's no-browser sign-in with the FUV login config")
+        ok("stdin" not in kw and "stdout" not in kw, "--phone shows the link and reads the code in this terminal")
+        _P.mode = "fail"; ok(auth.phone_login() is False, "--phone: gcloud failed -> False")
+        _P.mode = "slow"; ok(auth.phone_login() is False and "did not finish" in err.getvalue(), "--phone: nobody pastes the code -> stopped after the wait")
+    from fuv_gemini import cli
+    calls = []
+    real_pl, real_al, real_pt = auth.phone_login, auth.auto_login, auth._print_token
+    auth.phone_login = lambda: calls.append("phone") or True
+    auth.auto_login = lambda why, force=False: calls.append("browser") or True
+    auth._print_token = lambda: "tok"
+    with contextlib.redirect_stdout(io.StringIO()):
+        ok(cli.login(phone=True) == 0 and cli.login() == 0 and calls == ["phone", "browser"], "login --phone uses the phone sign-in, plain login the browser")
+    auth.phone_login, auth.auto_login, auth._print_token = real_pl, real_al, real_pt
+finally:
+    auth.subprocess.Popen, sys.stdin, auth.subprocess.run = real_popen, real_stdin, real_run
 
 _TMP.cleanup()
 if fails:

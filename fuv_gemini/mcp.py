@@ -57,8 +57,10 @@ AGENT_TOOL = {
                   "shown to Gemini on every step; 'general' is always added if it exists. The result then has "
                   "suggested_notes; check them before adding."},
         "pack": {"type": "array", "items": {"type": "string"}, "description": "files or folders (inside dir) "
-                 "opened WHOLE before turn 1, so Gemini never spends turns reading them. Workspace holds 1M chars; "
-                 "a folder skips dot-dirs, node_modules and files over 200K chars."},
+                 "opened WHOLE before turn 1, so Gemini never spends turns reading them. Leave it out and the whole "
+                 "dir is opened when it fits (read jobs up to 900K chars, write jobs up to 750K), else Gemini reads "
+                 "as it goes; [] turns that off. Over 900K it reads as it goes. A folder skips dot-dirs, "
+                 "node_modules and files over 200K chars."},
         "preload": {"type": "array", "items": {"type": "string"}, "description": "up to 4 files Gemini will "
                     "certainly need, as 'path' or 'path:START-END' (relative to dir); given up front, saving read steps"},
         "checks": {"type": "array", "items": {"type": "object"}, "description": "write jobs only: fixed checks the "
@@ -148,7 +150,7 @@ def start_job(a):
                 r = agent(a.get("task"), a["dir"], a.get("model"), int(a.get("max_turns", DEFAULT_TURNS)),
                           progress=lambda s: st.update(last_step=s), write=bool(a.get("write")),
                           web=bool(a.get("web")), multi=True, notes=a.get("notes") or None,
-                          checks=a.get("checks"), preload=a.get("preload"), spec=spec, pack=a.get("pack"))
+                          checks=a.get("checks"), preload=a.get("preload"), spec=spec, pack=a["pack"] if "pack" in a else "auto")
                 st.update(status="done", result=r)
             except Exception as e:
                 st.update(status="done", result={"result": "error", "answer": "%s: %s" % (type(e).__name__, e)})
