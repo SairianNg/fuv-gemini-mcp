@@ -206,13 +206,17 @@ def _read_stream(r):
     return chunks
 
 
-def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
+def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3, session=None):
     if not URL:
         raise RuntimeError(NO_SETTINGS)
     body = {"query": {"text": query}, "generationSpec": {"modelId": ALIASES.get(model, model)},
             "isSessionLess": True, "assistSkippingMode": "REQUEST_ASSIST",
             "actionSpec": {"actionDisabled": True},
             "toolsSpec": {"vertexAiSearchSpec": {"dataStoreSpecs": []}}}
+    if session is not None:
+        del body["isSessionLess"]
+        if session:
+            body["session"] = session
     if web:
         body["toolsSpec"]["webGroundingSpec"] = {}
     payload = json.dumps(body).encode()
@@ -257,6 +261,19 @@ def look(prompt, timeout=150):
 
 def _assist_raw(query, model, web=False, cut=False):
     chunks = _assist_chunks(query, model, web=web, cut=cut, timeout=300, tries=3)
+    return _parse_assist(chunks, web)
+
+
+def assist_turn(query, model, session, project_sources=False):
+    chunks = _assist_chunks(query, model, session=session, tries=1)
+    handles = [(ch.get("sessionInfo") or {}).get("session") for ch in chunks]
+    handle = next((s for s in reversed(handles) if s), session)
+    if not handle:
+        raise RuntimeError("Gemini did not return a conversation session")
+    return (*_parse_assist(chunks, False, project_sources), handle)
+
+
+def _parse_assist(chunks, web, project_sources=False):
     text, state, memory, sources, segs = [], None, False, [], []
     for ch in chunks:
         if ch.get("_cut"):
@@ -292,5 +309,5 @@ def _assist_raw(query, model, web=False, cut=False):
         end = _first_json_end(out)
         out = out[:end].strip() if end > 0 else out
     # no grounding was asked for: any attached reference means the server may have deleted "[n]" text
-    return out, state, memory or bool(sources)
+    return out, state, memory or (bool(sources) and not project_sources)
 

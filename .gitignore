@@ -4,3 +4,14 @@ __pycache__/
 .env
 fuv-settings.json
 settings.json
+fuv-wif-login.json
+opencode-projects.json
+opencode-chats/
+gcloud/
+runtime/
+*.sqlite3*
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env.*

@@ -1,224 +1,148 @@
-# fuv-gemini
+# FUV Gemini for OpenCode
 
-Use FUV's Gemini Enterprise (the Gemini you get with your Fulbright account) from Claude Code, Codex
-or your terminal. It can answer questions, and it can run small background jobs: read a project,
-edit a **throwaway copy** of it, and check its own work in a browser. You review the diff before
-anything touches your real files.
+Use your own FUV Gemini Enterprise account to work on a local codebase in OpenCode. A local provider connects an OpenCode chat to a Gemini conversation. OpenCode executes file reads, edits and commands on your computer under its permission settings. The provider sends the prompt, relevant conversation history and tool results to Gemini.
 
-**For FUV students only.** It runs on *your own* FUV Gemini Enterprise licence and nothing else.
+This fork builds on [SairianNg/fuv-gemini-mcp](https://github.com/SairianNg/fuv-gemini-mcp), starting at upstream commit `8ba681c` (v3.3). The original installation, MCP tools, sandbox jobs, quota advice and account rules are preserved in the [upstream guide](README.upstream.md).
 
-## Rules (read these first)
+## The shortest workflow on a configured machine
 
-1. **One person, one seat.** Sign in with your own FUV account. Never share your sign-in, a token,
-   or run it for other people. No extra accounts to get more quota.
-2. **Keep `fuv-settings.json` inside FUV.** The code is public; FUV's ids and sign-in settings are
-   not in it. They come in a small private file, `fuv-settings.json`, that you get from another FUV
-   student. Never commit it or post it.
-3. **Gemini makes mistakes.** Check its answers and review every diff before you use it.
-4. Gemini can read your Outlook through the FUV app. Don't ask it to dig through mail for others.
-5. Keep Gemini's "memory" settings off in the Gemini web app; they corrupt answers.
+1. Open your code folder in OpenCode Desktop and select **FUV Gemini Neon** (`fuv/neon`).
+2. In the FUV Gemini web app, open or create the Project for this codebase. Choose **New chat** inside that Project and send your first question. Once Gemini responds, copy the address from the browser. It must include both `/project/` and `/session/`.
+3. In your OpenCode chat, send one line, replacing the example with the entire address you copied:
 
-## Install (Linux, macOS or Windows)
+   ```text
+   FUV-LINK https://vertexaisearch.cloud.google/home/cid/TENANT/r/project/PROJECT_ID/session/SESSION_ID
+   ```
 
-**You need:** git, Python 3.9+, the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install)
-(`gcloud`), and the private `fuv-settings.json` file from another FUV student.
-Node 18+ is optional: it turns on page checks. If you add Node later, run the installer again.
+Wait for the local acknowledgement that the chat was linked, then send your coding request. `FUV LINK` with a space also works. For a new folder under a configured tenant, this single command registers the folder and claims the session in one database transaction. No preliminary Knowledge URL or verification note is required.
 
-### 1. Install
+| What you want to do | What to do in OpenCode |
+| --- | --- |
+| Continue an existing linked conversation | Reopen the same OpenCode chat and continue typing. The link survives a provider restart. |
+| Start another chat in the same Project | Open a fresh Gemini chat inside the Project, then use its session URL with `FUV-LINK` in the new OpenCode chat. |
+| Register a folder before you have a session | Optionally send `FUV-PROJECT <Project or Knowledge URL>`. Later use `FUV-LINK` to link a conversation. |
+| Code without Gemini Project Knowledge | In an ordinary folder without Brave provisioning enabled, select the model and start chatting. |
 
-**Linux / macOS** (Windows WSL works the same way):
+**What gets shared?** Two conversations in the same Gemini Project can use its Knowledge documents. Each linked OpenCode chat has its own Gemini session and conversation history. The provider rejects a session already claimed by another chat, and a URL whose Project differs from the folder registration. It validates the tenant and Project in the supplied URL locally. Google controls access to the remote session. Use an address copied directly from your own signed-in browser.
 
-```bash
-git clone https://github.com/SairianNg/fuv-gemini-mcp.git && cd fuv-gemini-mcp
-./install.sh ~/Downloads/fuv-settings.json      # wherever you saved it
-```
+## First-time setup on Windows
 
-**Windows (PowerShell):**
+The instructions below target OpenCode 2.x (the local integration was exercised with 2.5.1), Python 3.12, PowerShell and the Google Cloud CLI. Use your own FUV licence and private installation settings. Keep credentials and school-specific configuration outside the checkout.
+
+### 1. Set up and sign in
+
+Clone **your fork** and check out the branch containing `opencode-plugin/`. If you downloaded the source ZIP, extract it to a stable directory. Open PowerShell at the repository root and run the following, substituting the actual path to your private settings:
 
 ```powershell
-git clone https://github.com/SairianNg/fuv-gemini-mcp.git; cd fuv-gemini-mcp
-powershell -ExecutionPolicy Bypass -File install.ps1 "$HOME\Downloads\fuv-settings.json"
+.\install.ps1 "C:\private\fuv-settings.json"
+python .\bin\fuv-gemini login
 ```
 
-Got a zip instead? Unzip it, open a terminal in the `fuv-gemini-mcp` folder, and skip the
-`git clone` line.
+Complete sign-in in the browser. If you already use a dedicated `CLOUDSDK_CONFIG`, keep the same value during installation, sign-in and serving. Follow the [upstream guide](README.upstream.md) for the Google Cloud CLI prerequisites, optional Playwright checks and sign-in recovery.
 
-If the installer says to add a folder to your PATH (`~/.local/bin`, or on Windows
-`%LOCALAPPDATA%\fuv-gemini\bin`), do that and open a new terminal before step 3.
+### 2. Configure OpenCode
 
-### 2. Sign in with your own FUV account
-
-Run:
-
-```bash
-fuv-gemini login
-```
-
-A browser tab opens; sign in with your Fulbright Microsoft account. No browser on this computer (a server, an SSH session), or the tab won't open? Run
-`fuv-gemini login --phone`: it prints a link, you open it on your phone, sign in, and paste the code it shows
-back into the terminal. If you prefer to run `gcloud` directly:
-
-```bash
-# Linux / macOS
-gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
-```
-
-```powershell
-# Windows (PowerShell)
-gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"
-```
-
-The login lasts about 12 hours. After that, fuv-gemini opens this sign-in again by itself when a job
-starts. If it opens in the wrong browser, put `BROWSER=firefox ` (or your browser) in front of the
-Linux/macOS command. To make that automatic sign-in use a particular browser, add `"browser": "firefox"`
-(or the full path, e.g. `/snap/bin/firefox`) to `settings.json` in `~/.local/share/fuv-gemini/`
-(Windows: `%LOCALAPPDATA%\fuv-gemini\`).
-
-### 3. Test
-
-```bash
-fuv-gemini "say hi in five words"
-```
-
-### 4. Add it to your coding agent
-
-Claude Code, Linux / macOS:
-
-```bash
-claude mcp add --scope user fuv-gemini -- ~/.local/bin/fuv-gemini --mcp
-```
-
-Claude Code, Windows (PowerShell):
-
-```powershell
-claude mcp add --scope user fuv-gemini -- "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" --mcp
-```
-
-Codex: add this to `~/.codex/config.toml`, with your own home folder in the path:
-
-```toml
-[mcp_servers.fuv-gemini]
-command = "/home/YOU/.local/bin/fuv-gemini"
-# macOS:   "/Users/YOU/.local/bin/fuv-gemini"
-# Windows: 'C:\Users\YOU\AppData\Local\fuv-gemini\bin\fuv-gemini.cmd'
-args = ["--mcp"]
-```
-
-Restart the agent (or run `/mcp` in Claude Code). You should see 4 tools: `ask_fuv_gemini`,
-`gemini_agent`, `gemini_agent_result`, `gemini_notes`.
-
-### OpenCode: use Gemini as the model
-
-`fuv-gemini serve` makes FUV's Gemini look like a local model (the way Ollama does). Leave it running in
-its own terminal:
-
-```bash
-fuv-gemini serve
-```
-
-Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.json` for every project:
+Merge the following entries into `%USERPROFILE%\.config\opencode\opencode.json`. Preserve your existing providers and plugins. Replace `C:/tools/fuv-gemini-mcp` with the **absolute path to this checkout**. The plugin supplies the active folder and chat ID so the server can distinguish sessions.
 
 ```json
 {
-  "$schema": "https://opencode.ai/config.json",
   "model": "fuv/neon",
-  "provider": {
+  "plugins": ["C:/tools/fuv-gemini-mcp/opencode-plugin"],
+  "providers": {
     "fuv": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "FUV Gemini",
-      "options": { "baseURL": "http://127.0.0.1:8799/v1" },
+      "name": "FUV Gemini Enterprise",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {"baseURL": "http://127.0.0.1:8799/v1", "apiKey": "local"},
       "models": {
-        "neon": { "name": "Neon", "limit": { "context": 250000, "output": 32000 },
-          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "carbon": { "name": "Carbon (not for daily use)", "limit": { "context": 250000, "output": 32000 },
-          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "argon": { "name": "Argon", "limit": { "context": 250000, "output": 32000 },
-          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
-        "hydrogen": { "name": "Hydrogen", "limit": { "context": 250000, "output": 32000 },
-          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } }
+        "neon": {"name": "FUV Gemini Neon"},
+        "carbon": {"name": "FUV Gemini Carbon"},
+        "argon": {"name": "FUV Gemini Argon"},
+        "hydrogen": {"name": "FUV Gemini Hydrogen"}
       }
     }
   }
 }
 ```
 
-**Carbon is not meant for daily use.** Use Neon for everyday work; fuv-gemini reminds you when you run Carbon.
+`local` is a placeholder for the loopback provider. Authentication with Google uses the FUV sign-in configured above.
 
-Start `opencode` and switch models with `/models`. Tested with OpenCode 1.18 and 2.5.
+### 3. Configure your first trusted tenant
 
-- OpenCode edits your **real files** and runs commands itself, under its own permission settings. This is
-  not the throwaway copy that `fuv-gemini agent --write` uses.
-- Each step is one question to Gemini and takes roughly 10 to 80 seconds. The answer arrives all at once.
-- **Long chats:** OpenCode shortens the chat at the context limit minus the output (218K tokens with the
-  numbers above). If your config still has the old `"context": 200000` for these models, `fuv-gemini serve`
-  raises it to 250000 when it starts and keeps the old file next to it with `.fuv-backup` added to the name (numbers you set
-  yourself are left alone). When OpenCode shortens the chat right after the final answer and sends its
-  automatic "Continue", serve answers it at once, so `opencode run` finishes instead of starting over.
-- What OpenCode reads (your files, command output) is sent to FUV's Gemini.
-- **Pictures:** Another Gemini call looks at a small blurry copy (about a minute per new picture) and
-  reports the layout, main colours and rough visual issues, while your computer reads the exact text.
-  The picture is also saved so the model can measure it with code. Small details and fine text in the
-  look are blurry; trust the read text for words. Set `FUV_GEMINI_LOOK=0` to turn the look off.
-- **Zooming into a picture:** When the answer depends on a small detail, Gemini can ask for a sharp look at one area
-  by itself. Say where to look ("check the bottom left for cracks") or attach a close-up, because it can't
-  zoom in on something the blurry look missed. Each zoom costs one more Gemini call and about 1-2 minutes; at most
-  3 rounds per reply and 8 zooms per picture. It works best on screenshots, charts, text pages and drawings. Photos
-  come out less sharp, so treat what it says about them as a guess.
-  Windows and macOS have the text reader and shrinker built in; on Linux install `tesseract` (and
-  `ffmpeg` or ImageMagick for non-PNG pictures). Tested on Windows only so far. Saved copies and looks
-  are deleted after a day, the next time the server starts.
-- OpenCode's skills list is left out.
-- The server answers programs on your own computer only. It uses your FUV licence.
+For **Project linking** on a fresh machine, create `%LOCALAPPDATA%\fuv-gemini\opencode-projects.json`. Add one folder/Project pair that you know belongs to your FUV account. Take the tenant from the segment after `/cid/` in your Project URL and the numeric Project ID from the segment after `/project/`. These differ from the Cloud project and engine used by the installer.
 
-## Using it
-
-- Sign in: `fuv-gemini login` (or `fuv-gemini login --phone` to sign in on your phone).
-- Check setup: `fuv-gemini doctor`. Stuck? Run `fuv-gemini doctor`.
-- Quick question: ask your agent "ask FUV Gemini …", or `fuv-gemini "question"` in a terminal.
-- List models: `fuv-gemini --models` (some FUV accounts are not allowed to list models; questions and chat still work).
-- A job: your agent calls `gemini_agent` with a task and a folder. It returns a job id at once;
-  `gemini_agent_result` shows progress and, at the end, the answer and the diff.
-- With `write: true` Gemini edits a git copy in `~/.cache/fuv-gemini/snap/<id>`; your files never
-  change. Copy the parts you want after reading the diff. `fuv-gemini clean` deletes old copies.
-- `checks` (optional) let Gemini test its work: a page check opens the copy's page in a browser
-  with the network blocked and reports new problems; a `probe` is your own JS behaviour test.
-  Canvas pages are also measured from a screenshot (blur, empty space, movement, colours), so Gemini
-  can catch visual problems it can't see. Someone should still look at the page at the end.
-- When the folder is small enough, Gemini gets all of it before the first step (read jobs up to 900,000
-  characters, write jobs up to 500,000), so a question often takes one step. A bigger folder is read as
-  needed, up to 4 reads per step. `--no-pack` (CLI) or `"pack": []` turns this off.
-- Jobs take minutes (each step is 10–70 s). Two run at a time; more wait in a queue.
-
-Full list of tools, commands and limits: [SPEC.md](SPEC.md).
-
-## Chat mode
-
-Run `fuv-gemini` with no arguments (or `fuv-gemini chat [--dir DIR] [--write] [-m MODEL]`) to open an
-interactive chat in your terminal. Each message runs an agent job with the recent conversation as
-context. Type `/write` or `/read` to switch modes (edits go to a throwaway copy; your real files are
-not changed), `/clear` to reset the conversation, `/help` for commands, or `exit` to quit. After a
-finished write job with changes, chat asks before applying the diff to your real files (`[y/N/d]`);
-for jobs run outside chat, use `fuv-gemini apply SNAPSHOT_ID [--dir DIR]`.
-
-## Running your code
-
-Write jobs can run your own test or build command (e.g. `pytest`, `npm test`) to check Gemini's edits:
-
-- In chat mode: type `/run pytest` (it asks for confirmation once per folder; `/run` shows the current command, `/run off` clears it).
-- For a single agent job: pass `--write --run "pytest"` to `fuv-gemini agent`.
-
-The command runs **unsandboxed** (with your normal user rights and network) inside a throwaway copy of the project with a 60-second time limit, so your real files are untouched. Use a command that finishes and exits: commands that wait for input or start a long-running server will time out.
-
-## Sign-in trouble
-
-- `No FUV settings yet` → run `fuv-gemini setup path/to/fuv-settings.json`.
-- `Not signed in` → run the sign-in command from step 2. The FUV login lasts about 12 h.
-- `HTTP 401` mid-job → your login ran out; sign in again and rerun the job.
-- `HTTP 403 PERMISSION_DENIED` → your account has no Gemini Enterprise access on FUV's project.
-  Ask the FUV Gemini Enterprise admin. Don't borrow someone else's sign-in.
-
-## Tests
-
-```bash
-python3 tests/test_harness.py      # offline, scripted fake model; page tests need Node + Playwright
+```json
+{
+  "C:\\Projects\\example-app": {
+    "tenant": "REPLACE_WITH_YOUR_TENANT",
+    "project": "REPLACE_WITH_YOUR_NUMERIC_PROJECT_ID",
+    "brave": false
+  }
+}
 ```
+
+Use your actual code folder as the key. If the file already exists, keep its existing entries. This first entry allows the provider to recognize your tenant. After that, `FUV-LINK` can register additional folders in the same tenant without editing JSON. Paths are normalized; moving or renaming a code folder changes its identity.
+
+### 4. Start the provider
+
+From the checkout that contains the changes, run:
+
+```powershell
+python .\bin\fuv-gemini serve
+```
+
+Leave the terminal running. In another PowerShell window, run `(Invoke-RestMethod http://127.0.0.1:8799/v1/models).data.id`. It should list `neon`, `carbon`, `argon` and `hydrogen`. Restart OpenCode Desktop after changing its plugin settings. A working models endpoint confirms local connectivity; a successful Gemini reply also checks your Google sign-in.
+
+## Verify the integration
+
+- **Project Knowledge:** Add a short private test note with a unique marker to the Project in Gemini. Open a new web chat in that Project and link it to a new OpenCode chat. Ask for the marker without giving it away in the prompt or a local file. Compare the answer to the note.
+- **Isolation:** Give chat A a second marker in conversation only. Link a different web session in the same Project to chat B. Chat B should be able to retrieve the Knowledge marker. Check that A and B have different session URLs and that B does not know A's conversation-only marker.
+- **Duplicate protection:** Paste A's session URL into a fresh OpenCode chat. The provider should reject it. A rejected link must leave a previously unregistered folder free to link to the correct Project.
+- **Context reuse:** On a matching conversation prefix the provider sends the new portion to Gemini. When the same read tool call returns identical file content, the prompt can refer to the previous result; a changed file is sent again. A chat link reduces setup steps and enables shared Knowledge. It does not guarantee shorter model latency.
+
+## Optional Brave extension (experimental)
+
+Manual `FUV-LINK` is the supported path for a predictable setup. The extension attempts to create a fresh web chat on the first request in a new OpenCode chat, then hands the resulting session URL back to the provider. The user-facing selector and timeout behavior still needs validation against the live FUV web interface.
+
+1. Open `brave://extensions` in the profile signed in to FUV. Enable **Developer mode**, choose **Load unpacked** and select this repository's `brave-extension` folder.
+2. For a folder you want to opt in, add its verified folder/tenant/Project entry to `opencode-projects.json` and set `"brave": true`. Registration in SQLite alone does not enable Brave. Keep the Project open in that Brave profile.
+3. Start the provider, click **FUV Project Chats** in Brave, and look for `ON`. Send a prompt in a new OpenCode chat. Check that Gemini shows a new chat inside the expected Project.
+4. If the extension stops at a draft, a sign-in page or a timeout, keep the draft intact. Create a fresh chat yourself inside the Project and use `FUV-LINK` in the same OpenCode chat. To return a folder to manual linking, set `"brave": false`.
+
+The manifest contains a **public** extension key to keep the unpacked extension ID stable. The extension uses the Gemini web UI and a restricted loopback bridge. The bridge exchanges Project URLs, job status and session URLs. Your coding prompts travel through the provider. Reload the extension in Brave after updating its files.
+
+## Local files and common problems
+
+| Location or symptom | Purpose or action |
+| --- | --- |
+| `%USERPROFILE%\.config\opencode\opencode.json` | Global provider address and absolute OpenCode plugin path. A project's own `opencode.json` can override the model or address. |
+| `%LOCALAPPDATA%\fuv-gemini\settings.json` | Private Cloud project and engine configuration from the installer. |
+| `%LOCALAPPDATA%\fuv-gemini\opencode-chats\project-links.sqlite3` | Local folder and chat registrations. The provider manages this database. |
+| `%LOCALAPPDATA%\fuv-gemini\opencode-chats\*.json` | Conversation checkpoints for resuming sessions. Keep them with the database when preserving an installation. |
+| `ECONNREFUSED` | Check `/v1/models`, the selected model and any folder-specific provider override. The serving port in this guide is 8799. |
+| Unknown tenant, wrong Project or missing `/session/` | Check the first trusted tenant entry, the folder shown in the error and the URL copied from **inside a chat**. |
+| HTTP 401 / expired sign-in | Run `python .\bin\fuv-gemini login` using the same Google Cloud configuration as the server. |
+| Troubleshooting output | Link errors include the folder, recovery steps and relevant local file paths. Review paths and identifiers before sharing a report publicly. |
+
+## Develop and contribute
+
+The OpenCode hook lives in [opencode-plugin](opencode-plugin/index.js). Local command parsing and exclusive session claims are in [project_chat.py](fuv_gemini/project_chat.py); incremental prompts and checkpoint handling are in [serve.py](fuv_gemini/serve.py) and [chat_state.py](fuv_gemini/chat_state.py). The optional browser bridge is in [brave_bridge.py](fuv_gemini/brave_bridge.py) and [worker.js](brave-extension/worker.js).
+
+Run these commands from the checkout root. The bridge and worker tests use fixtures and do not require a signed-in browser:
+
+```powershell
+python tests/test_chat_state.py
+python tests/test_serve.py
+python tests/test_brave_bridge.py
+node tests/test_brave_worker.cjs
+```
+
+Use `python tests/test_harness.py` for the larger upstream suite, including browser page checks. Those checks require the upstream Playwright setup.
+
+**Publishing from the prepared Git checkout:** Create a fork of SairianNg's repository in your GitHub account. In this local checkout, `upstream` points to SairianNg and the prepared branch is `feature/opencode-project-sessions`. Add your fork as `origin` and push the branch:
+
+```powershell
+git remote add origin https://github.com/YOUR_ACCOUNT/fuv-gemini-mcp.git
+git push -u origin feature/opencode-project-sessions
+```
+
+On GitHub, select that branch to see this README. You can open a pull request from your fork to upstream if you want to propose the changes. The source ZIP is useful for installation or review; the prepared Git checkout retains the ancestry needed for a fork or pull request.
