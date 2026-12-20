@@ -1,4 +1,6 @@
 """Talking to Gemini Enterprise: streamAssist requests, stream parsing, redaction, ask()."""
+from contextvars import ContextVar
+import threading
 import http.client, json, os, socket, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
@@ -6,6 +8,52 @@ from pathlib import Path as _Path
 from .config import ALIASES, CONNECT_TIMEOUT, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
 from . import auth as _auth
 from .parse import _DEC
+
+
+class NeonDeadline(TimeoutError):
+    """The OpenCode latency budget expired, rather than an HTTP or authentication error."""
+
+
+_active_budget = ContextVar("fuv_neon_budget", default=None)
+
+
+_neon_slots = threading.BoundedSemaphore(2)
+
+
+def timed_neon(call, seconds):
+    """Only the caller may publish an answer. A late worker can never run tools or save state."""
+    if not _neon_slots.acquire(blocking=False):
+        raise NeonDeadline("Neon attempts still draining")
+    sockets = []
+    expired, done = threading.Event(), threading.Event()
+    box = {}
+    deadline = _time.monotonic() + seconds
+
+    def run():
+        token = _active_budget.set((sockets, expired, deadline))
+        try:
+            box["value"] = call()
+        except BaseException as error:
+            box["error"] = error
+        finally:
+            _active_budget.reset(token)
+            for sock in sockets:
+                sock.close()
+            _neon_slots.release()
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if not done.wait(max(0, deadline - _time.monotonic())):
+        expired.set()
+        for sock in list(sockets):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        raise NeonDeadline("Neon response deadline exceeded")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 class _ConnectFirst:
@@ -17,6 +65,17 @@ class _ConnectFirst:
             super().connect()
         finally:
             self.timeout = wait
+        budget = _active_budget.get()
+        if budget is not None:
+            sockets, expired, deadline = budget
+            # urllib closes its socket wrapper after headers; keep an independent raw
+            # handle so shutdown also interrupts response.read() after that point.
+            sockets.append(socket.socket(self.sock.family, self.sock.type, self.sock.proto,
+                                         fileno=socket.dup(self.sock.fileno())))
+            if expired.is_set() or _time.monotonic() >= deadline:
+                self.close()
+                raise NeonDeadline("Neon response deadline exceeded")
+            wait = max(0.01, deadline - _time.monotonic())
         if isinstance(wait, (int, float)):
             self.sock.settimeout(wait)
 
@@ -220,6 +279,8 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3, ses
     if web:
         body["toolsSpec"]["webGroundingSpec"] = {}
     payload = json.dumps(body).encode()
+    if _active_budget.get() is not None:
+        tries = 1  # Never replay an ambiguous POST during a timed model attempt.
     reader = _read_stream if cut else json.load
     for attempt in range(tries):
         try:
@@ -235,6 +296,9 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3, ses
             if attempt < tries - 1:
                 _time.sleep(10 * (attempt + 1))
                 continue
+            budget = _active_budget.get()
+            if budget and budget[0] and isinstance(getattr(e, "reason", e), TimeoutError):
+                raise NeonDeadline("Neon response deadline exceeded") from e
             raise RuntimeError("network error after %d tries: %s" % (tries, e))
     return [chunks] if isinstance(chunks, dict) else chunks
 

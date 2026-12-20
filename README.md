@@ -92,6 +92,16 @@ python .\bin\fuv-gemini serve
 
 Leave the terminal running. In another PowerShell window, run `(Invoke-RestMethod http://127.0.0.1:8799/v1/models).data.id`. It should list `neon`, `carbon`, `argon` and `hydrogen`. Restart OpenCode Desktop after changing its plugin settings. A working models endpoint confirms local connectivity; a successful Gemini reply also checks your Google sign-in.
 
+## When Neon takes more than 50 seconds
+
+Select **FUV Gemini Neon** in OpenCode as usual. If a Neon attempt has not produced a complete reply within **50 seconds**, the local provider sends the same prompt to **Hydrogen** automatically. Keep the chat open. You do not need to resend the message, select another model or run `FUV-LINK` again.
+
+For a linked chat, Hydrogen uses the same Gemini session and the same Project Knowledge setting. For a new, unlinked chat without a Gemini session yet, Hydrogen receives the original prompt and the conversation context included in it. OpenCode receives only the accepted reply or tool call. A late Neon tool call is discarded locally. The provider starts the next OpenCode request on Neon again when Neon is still selected.
+
+The 50 seconds apply to an individual Neon attempt. Queueing, Brave session creation and Hydrogen's own response can add time. If both Neon workers are still finishing earlier attempts, the provider can switch immediately. A sign-in error such as HTTP 401 is reported directly. The provider terminal logs the switch, and a saved chat checkpoint records `effective_model` as `hydrogen` when Hydrogen completes the request.
+
+To check context in OpenCode Desktop, give a linked chat a unique marker in one turn. In the same chat, ask for the marker without repeating it. If the terminal reports a switch on that request, compare Hydrogen's reply with the marker. If Neon answers first, the test exercised Neon. For a repeatable local test, run `python tests/test_neon_fallback.py`. It uses a simulated slow server and a shortened deadline to verify the session handoff and rejection of a late tool call.
+
 ## Verify the integration
 
 - **Project Knowledge:** Add a short private test note with a unique marker to the Project in Gemini. Open a new web chat in that Project and link it to a new OpenCode chat. Ask for the marker without giving it away in the prompt or a local file. Compare the answer to the note.
@@ -132,17 +142,22 @@ Run these commands from the checkout root. The bridge and worker tests use fixtu
 ```powershell
 python tests/test_chat_state.py
 python tests/test_serve.py
+python tests/test_neon_fallback.py
 python tests/test_brave_bridge.py
 node tests/test_brave_worker.cjs
 ```
 
 Use `python tests/test_harness.py` for the larger upstream suite, including browser page checks. Those checks require the upstream Playwright setup.
 
-**Publishing from the prepared Git checkout:** Create a fork of SairianNg's repository in your GitHub account. In this local checkout, `upstream` points to SairianNg and the prepared branch is `feature/opencode-project-sessions`. Add your fork as `origin` and push the branch:
+**Publish to hoaitruan/project-sync.** From the prepared Git checkout, push the feature branch with the command below. It leaves the remote default branch untouched and keeps the original repository configured as `upstream`.
 
 ```powershell
-git remote add origin https://github.com/YOUR_ACCOUNT/fuv-gemini-mcp.git
-git push -u origin feature/opencode-project-sessions
+git push https://github.com/hoaitruan/project-sync.git feature/opencode-project-sessions
 ```
 
-On GitHub, select that branch to see this README. You can open a pull request from your fork to upstream if you want to propose the changes. The source ZIP is useful for installation or review; the prepared Git checkout retains the ancestry needed for a fork or pull request.
+On GitHub, select `feature/opencode-project-sessions` to see this README. Use the source ZIP for installation or review. To publish from another machine with the full commit history, copy the Git bundle there, run the following commands and then run the push command above.
+
+```powershell
+git clone -b feature/opencode-project-sessions ./fuv-gemini-mcp-opencode.bundle project-sync
+cd project-sync
+```

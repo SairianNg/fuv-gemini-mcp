@@ -13,6 +13,7 @@ from .auth import prefetch_token
 from .config import CARBON_NOTE, is_carbon
 from .parse import _parse
 
+NEON_WAIT_SECONDS = 50
 PORT = 8799
 MODELS = ("neon", "carbon", "argon", "hydrogen")
 TRIES = 3          # asks per step: the first, then again with what was wrong
@@ -312,13 +313,13 @@ def answer(body, path=None, folder=None):
         if path:
             path.unlink(missing_ok=True)
         try:
-            result, handle = _answer_prompt(prompt, system + chat, tools, offered, zooms, body["model"], session if path else None, bound)
+            result, handle, effective_model = _answer_prompt(prompt, system + chat, tools, offered, zooms, body["model"], session if path else None, bound)
         except RuntimeError as err:
             if bound or not resume or not str(err).startswith("HTTP 404:"):
                 raise
             resume = False
             prompt = build_prompt(system + chat, offered)
-            result, handle = _answer_prompt(prompt, system + chat, tools, offered, zooms, body["model"], "")
+            result, handle, effective_model = _answer_prompt(prompt, system + chat, tools, offered, zooms, body["model"], "")
         msg, calls, size, reply_size = with_note(body, result)
         if path:
             if resume:
@@ -326,10 +327,22 @@ def answer(body, path=None, folder=None):
             prefix = hashes + [chat_state.digest(["assistant", msg, calls])]
             if bound and handle.rsplit("/", 1)[-1] != bound.rsplit("/", 1)[-1]:
                 raise RuntimeError("Gemini returned a different session for this linked chat")
-            chat_state.save(path, dict(session=handle, binding=bound, schema=schema, count=len(prefix),
+            chat_state.save(path, dict(session=handle, binding=bound, effective_model=effective_model, schema=schema, count=len(prefix),
                                        prefix=chat_state.digest(prefix), size=size + reply_size,
                                        resumed=bool(resume), sent_chars=result[2]))
         return msg, calls, size, reply_size
+
+
+def _model_reply(prompt, model, session, bound, tools):
+    if session is None:
+        return (*transport._assist_raw(prompt, model, cut=bool(tools)), None)
+    if bound:
+        result = transport.assist_turn(prompt, model, session, project_sources=True)
+    else:
+        result = transport.assist_turn(prompt, model, session)
+    if session and result[3].rsplit("/", 1)[-1] != session.rsplit("/", 1)[-1]:
+        raise RuntimeError("Gemini returned a different session for this chat")
+    return result
 
 
 def _answer_prompt(prompt, messages, tools, offered, zooms, model, session, bound=None):
@@ -343,19 +356,25 @@ def _answer_prompt(prompt, messages, tools, offered, zooms, model, session, boun
             ask = (prompt if session is None else "") + "\n\nYour last reply could not be used: %s. Reply again." % why
         sent_chars += len(ask)
         with _SLOTS:
-            if session is None:
-                text, state, memory = transport._assist_raw(ask, model, cut=bool(tools))
-            elif bound:
-                text, state, memory, session = transport.assist_turn(ask, model, session, project_sources=True)
-                if session.rsplit("/", 1)[-1] != bound.rsplit("/", 1)[-1]:
-                    raise RuntimeError("Gemini returned a different session for this linked chat")
-            else:
-                text, state, memory, session = transport.assist_turn(ask, model, session)
+            try:
+                if model == "neon":
+                    # Freeze the attempt inputs so the fallback cannot change a delayed worker.
+                    def run_neon(query=ask, target=session):
+                        return _model_reply(query, "neon", target, bound, tools)
+                    text, state, memory, handle = transport.timed_neon(run_neon, NEON_WAIT_SECONDS)
+                else:
+                    text, state, memory, handle = _model_reply(ask, model, session, bound, tools)
+            except transport.NeonDeadline:
+                model = "hydrogen"
+                sent_chars += len(ask)
+                print("Neon deadline reached; completing this turn with Hydrogen.", flush=True)
+                text, state, memory, handle = _model_reply(ask, model, session, bound, tools)
+            session = handle
         if memory:
             raise RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings")
         if not tools:
             if text:
-                return (text, [], sent_chars, len(text)), session
+                return (text, [], sent_chars, len(text)), session, model
             why = "it was empty (state %s)" % state
             continue
         try:
@@ -379,7 +398,7 @@ def _answer_prompt(prompt, messages, tools, offered, zooms, model, session, boun
                     if not zooms:
                         prompt += " No further zooms are available."
                 continue
-            return (msg, calls, sent_chars, len(text)), session
+            return (msg, calls, sent_chars, len(text)), session, model
         except ValueError as e:
             why = str(e)
     raise RuntimeError("Gemini's reply could not be used after %d tries: %s" % (TRIES, why))
