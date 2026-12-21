@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "FUV Project Chats",
+  "version": "0.1.6",
+  "description": "Create a separate Gemini Project chat for each linked OpenCode conversation.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsCQuyrsnytp6JPG1XME/hAWgwt+XlZxCiMB5ZcWMFfpCm4zBN+90xZRBLgMbmosRmCWhIBYZS5/wC8Z2wgOSl+znTCfQgi2aDEbP/LskkqH7UIUYJzh0emD8NdzMyMxlcvbDG6d34qSqAHL+MLvp9dyCRHndOMamce6L/G8H0nshLTQx9q0nucCvH2SgIU7UDX5Ja4HPk5rAp8HbrlnQ20d2qk1tUGT0WP95S0RZiEf+7xcCOkYgI1B4+ovleKYEG/oGB4gbLTFGID9v2Qej5QUOw5sL50stuJthtbC1wFrCkwp01bi9oWYL0EXNiL+yTqV7Ot4k9mEdA67SyPUcOwIDAQAB",
+  "permissions": ["alarms", "scripting"],
+  "host_permissions": ["https://vertexaisearch.cloud.google/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "FUV Project Chats — nhấn để kết nối" }
+}

@@ -1,4 +1,6 @@
 """Talking to Gemini Enterprise: streamAssist requests, stream parsing, redaction, ask()."""
+from contextvars import ContextVar
+import threading
 import http.client, json, os, socket, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
@@ -6,6 +8,52 @@ from pathlib import Path as _Path
 from .config import ALIASES, CONNECT_TIMEOUT, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
 from . import auth as _auth
 from .parse import _DEC
+
+
+class NeonDeadline(TimeoutError):
+    """The OpenCode latency budget expired, rather than an HTTP or authentication error."""
+
+
+_active_budget = ContextVar("fuv_neon_budget", default=None)
+
+
+_neon_slots = threading.BoundedSemaphore(2)
+
+
+def timed_neon(call, seconds):
+    """Only the caller may publish an answer. A late worker can never run tools or save state."""
+    if not _neon_slots.acquire(blocking=False):
+        raise NeonDeadline("Neon attempts still draining")
+    sockets = []
+    expired, done = threading.Event(), threading.Event()
+    box = {}
+    deadline = _time.monotonic() + seconds
+
+    def run():
+        token = _active_budget.set((sockets, expired, deadline))
+        try:
+            box["value"] = call()
+        except BaseException as error:
+            box["error"] = error
+        finally:
+            _active_budget.reset(token)
+            for sock in sockets:
+                sock.close()
+            _neon_slots.release()
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if not done.wait(max(0, deadline - _time.monotonic())):
+        expired.set()
+        for sock in list(sockets):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        raise NeonDeadline("Neon response deadline exceeded")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 class _ConnectFirst:
@@ -17,6 +65,17 @@ class _ConnectFirst:
             super().connect()
         finally:
             self.timeout = wait
+        budget = _active_budget.get()
+        if budget is not None:
+            sockets, expired, deadline = budget
+            # urllib closes its socket wrapper after headers; keep an independent raw
+            # handle so shutdown also interrupts response.read() after that point.
+            sockets.append(socket.socket(self.sock.family, self.sock.type, self.sock.proto,
+                                         fileno=socket.dup(self.sock.fileno())))
+            if expired.is_set() or _time.monotonic() >= deadline:
+                self.close()
+                raise NeonDeadline("Neon response deadline exceeded")
+            wait = max(0.01, deadline - _time.monotonic())
         if isinstance(wait, (int, float)):
             self.sock.settimeout(wait)
 
@@ -206,16 +265,22 @@ def _read_stream(r):
     return chunks
 
 
-def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
+def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3, session=None):
     if not URL:
         raise RuntimeError(NO_SETTINGS)
     body = {"query": {"text": query}, "generationSpec": {"modelId": ALIASES.get(model, model)},
             "isSessionLess": True, "assistSkippingMode": "REQUEST_ASSIST",
             "actionSpec": {"actionDisabled": True},
             "toolsSpec": {"vertexAiSearchSpec": {"dataStoreSpecs": []}}}
+    if session is not None:
+        del body["isSessionLess"]
+        if session:
+            body["session"] = session
     if web:
         body["toolsSpec"]["webGroundingSpec"] = {}
     payload = json.dumps(body).encode()
+    if _active_budget.get() is not None:
+        tries = 1  # Never replay an ambiguous POST during a timed model attempt.
     reader = _read_stream if cut else json.load
     for attempt in range(tries):
         try:
@@ -231,6 +296,9 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
             if attempt < tries - 1:
                 _time.sleep(10 * (attempt + 1))
                 continue
+            budget = _active_budget.get()
+            if budget and budget[0] and isinstance(getattr(e, "reason", e), TimeoutError):
+                raise NeonDeadline("Neon response deadline exceeded") from e
             raise RuntimeError("network error after %d tries: %s" % (tries, e))
     return [chunks] if isinstance(chunks, dict) else chunks
 
@@ -257,6 +325,19 @@ def look(prompt, timeout=150):
 
 def _assist_raw(query, model, web=False, cut=False):
     chunks = _assist_chunks(query, model, web=web, cut=cut, timeout=300, tries=3)
+    return _parse_assist(chunks, web)
+
+
+def assist_turn(query, model, session, project_sources=False):
+    chunks = _assist_chunks(query, model, session=session, tries=1)
+    handles = [(ch.get("sessionInfo") or {}).get("session") for ch in chunks]
+    handle = next((s for s in reversed(handles) if s), session)
+    if not handle:
+        raise RuntimeError("Gemini did not return a conversation session")
+    return (*_parse_assist(chunks, False, project_sources), handle)
+
+
+def _parse_assist(chunks, web, project_sources=False):
     text, state, memory, sources, segs = [], None, False, [], []
     for ch in chunks:
         if ch.get("_cut"):
@@ -292,5 +373,5 @@ def _assist_raw(query, model, web=False, cut=False):
         end = _first_json_end(out)
         out = out[:end].strip() if end > 0 else out
     # no grounding was asked for: any attached reference means the server may have deleted "[n]" text
-    return out, state, memory or bool(sources)
+    return out, state, memory or (bool(sources) and not project_sources)
 
