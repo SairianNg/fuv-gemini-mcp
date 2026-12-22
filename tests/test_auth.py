@@ -231,7 +231,7 @@ class _P:
         return 0 if _P.mode == "ok" else 1
     def kill(self): self.killed = True
 real_popen, real_stdin, real_run = auth.subprocess.Popen, sys.stdin, auth.subprocess.run
-auth.subprocess.Popen = _P; auth.subprocess.run = lambda *a, **k: None
+auth.subprocess.Popen = _P; auth.subprocess.run = lambda *a, **k: auth.subprocess.CompletedProcess(a, 0, "", "")   # no DISPLAY: it asks systemctl
 try:
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

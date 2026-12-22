@@ -18,15 +18,15 @@ Enterprise project (calls are billed to it through `x-goog-user-project`). Until
 | Tool | What it does | Inputs |
 |---|---|---|
 | `ask_fuv_gemini` | One question to Gemini; can continue a session | `question`, `session`?, `web`?, `model`? |
-| `gemini_agent` | Starts a background job, returns a job id at once | `task`, `dir`, `write`?, `web`?, `model`?, `max_turns`?, `notes`?, `preload`?, `pack`?, `checks`? |
+| `gemini_agent` | Starts a background job, returns a job id at once | `dir`, `task`, `goal` and `done_when` (needed for write), `items`?, `brief_files`?, `start_files`?, `dont_touch`?, `write`?, `web`?, `model`?, `max_turns`?, `notes`?, `preload`?, `pack`?, `checks`? |
 | `gemini_agent_result` | Job status: queued / running (last step) / done (answer, diff, checks) | `job` |
-| `gemini_notes` | Short checked facts shown to Gemini in later jobs | `action` list/read/add/remove, `name`, `text`, `number` |
+| `gemini_notes` | Short checked facts shown to Gemini in later jobs | `action` (list/read/add/remove), `name`, `text`, `number` |
 
 ## What Gemini can do inside a job (the only "commands")
 
 | Command | When | Limit |
 |---|---|---|
-| `list_dir`, `read_file`, `grep` | always | inside `dir` only; `.git`, `node_modules`, `.env`, keys, databases hidden; 150 lines per read, 40 grep matches, 12,000 chars per result; up to 4 reads per step |
+| `list_dir`, `read_file`, `grep`, `query_html` | always | inside `dir` only; `.git`, `node_modules`, `.env`, keys, databases hidden; 150 lines per read, 40 grep matches, 12,000 chars per result; up to 4 reads per step |
 | `web_search` | `web=true` jobs | answers come with the URLs Google matched; the caller checks them |
 | `write_file`, `append_file`, `edit_file` | `write=true` jobs | **only in a throwaway git copy**, never the real files; 250 lines per call; edit needs a read first; result is a diff the caller must review |
 | `check` | `write=true` jobs given `checks` | runs only the checks **the caller** wrote; Gemini picks none; max 4 calls + 1 automatic at the end |
@@ -65,7 +65,7 @@ anything outside the job's folder or copy.
 | Jobs at once | 2 per person (more wait in a queue) | seat fair use |
 | Step time | 10–70 s per step; jobs usually 3–15 min | each step resends the whole job |
 | Turns | 40 by default; time limit 36 s per turn for read jobs, 72 s for write jobs (24 / 48 min at 40) | raised 14 Dec 2026; each job adds a line to `~/.cache/fuv-gemini/runs.jsonl` so the limit can be set from real use |
-| Stuck stop | same call 3× with no edit between, or 4 failed steps in a row | stop wasted turns |
+| Stuck stop | 4 steps in a row that add nothing new, or 4 failed steps in a row | stop wasted turns |
 | Reply size | 3,000 chars for reads and final; write steps uncapped, 250 lines per write call | small steps |
 | Open files (WORKSPACE) | 1,000,000 chars; least recently used view closes beyond it | 8 Dec 2026 test: a 1.5M-char prompt (69 files) answered 5/5 recall questions in 51 s; Google's cap is 800,000 tokens per chat. Was 70,000, which made jobs re-read files |
 | `pack` | files or folders opened whole before turn 1; folder files over 200K chars skipped. Left out: the whole `dir` is opened when it fits (read jobs up to 90% of WORKSPACE, write jobs up to 75%), else it reads as it goes; `[]` (CLI `--no-pack`) turns it off. Over 90% it reads as it goes instead of failing | no turns spent reading: read jobs 1 turn and about 35 s instead of 4 turns and about 80 s |
