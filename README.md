@@ -24,7 +24,7 @@ terminal.
 1. **One person, one seat.** Sign in as yourself. Don't share your sign-in, run this for other people, or make
    extra accounts for more quota.
 2. **Keep `fuv-settings.json` private.** It holds FUV's ids. Never post or commit it.
-3. **Check Gemini's work.** It makes mistakes, so read every change before you use it.
+3. **Check Gemini's work.** It makes mistakes, so check its answers and read every change before you use it.
 4. **It can read your Outlook.** Don't use it to dig through mail for others.
 5. **Turn off "Reference saved memories"** in the Gemini web app. It corrupts answers.
 
@@ -38,6 +38,8 @@ terminal.
 - optional: Node 18 or newer, so Gemini can test web pages. Added it later? Run the installer again.
 
 ### 1. Install
+
+If you saved `fuv-settings.json` somewhere other than Downloads, change the path in the last line.
 
 Linux, macOS or WSL:
 

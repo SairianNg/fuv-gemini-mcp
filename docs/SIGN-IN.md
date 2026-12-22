@@ -39,7 +39,10 @@ Add your browser to `settings.json`, by name or full path:
 
 Keep the lines that are already there. The file is in `~/.local/share/fuv-gemini/`, or `%LOCALAPPDATA%\fuv-gemini\` on Windows.
 
-For one sign-in on Linux or macOS: `BROWSER=firefox fuv-gemini login`
+For one sign-in only:
+
+- Linux: `FUV_GEMINI_BROWSER=firefox fuv-gemini login`
+- macOS: `BROWSER=firefox fuv-gemini login`
 
 ## Where things are
 

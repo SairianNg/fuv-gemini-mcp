@@ -18,7 +18,8 @@ fuv-gemini chat --dir my-project
 | `/help` | see every command |
 | `exit` | quit |
 
-After an edit, chat shows you what it would change and asks before touching your real files.
+After an edit, chat shows a short summary and asks `Apply to your real files? [y/N/d]`. **Type `d` to see every change**, then `y`
+to use them. Anything else leaves your files alone.
 
 ## One job
 
@@ -35,8 +36,10 @@ that path. Read every change first, then apply it:
 ```bash
 git -C ~/.cache/fuv-gemini/snap/SNAPSHOT_ID diff HEAD    # see every change
 fuv-gemini apply SNAPSHOT_ID --dir my-project            # use them
-fuv-gemini clean                                         # delete ALL copies; add an id to delete one
+fuv-gemini clean SNAPSHOT_ID                             # delete this copy when you're done
 ```
+
+> **`fuv-gemini clean` without an id deletes every copy**, including ones you haven't applied and ones a running job is using.
 
 From Claude Code or Codex, ask your agent to give Gemini a job. It uses `gemini_agent` to start one and
 `gemini_agent_result` to read the progress and the result.

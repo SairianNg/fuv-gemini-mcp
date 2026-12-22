@@ -56,6 +56,7 @@ When you attach a picture:
 - your computer reads the exact text in it
 - a separate Gemini call looks at a small, blurry copy for the layout, colours and obvious problems. This takes
   about a minute per new picture.
+- the original is saved on your computer for a day, and Gemini is told where, so it can measure it with code
 
 **If a small detail matters, say where to look** ("check the bottom left for cracks") or attach a close-up. Gemini
 can zoom in, but not on something it missed in the blurry copy.
@@ -63,14 +64,14 @@ can zoom in, but not on something it missed in the blurry copy.
 | | |
 | --- | --- |
 | A zoom costs | one more Gemini call, about 1 to 2 minutes |
-| Limits | 3 rounds per reply, 8 zooms per picture |
+| Limits | 3 rounds per reply with up to 2 zooms each, 8 zooms per picture |
 | Works best on | screenshots, charts, pages of text, drawings |
 | Treat as a guess | anything it says about photos |
 | Turn the look off | set `FUV_GEMINI_LOOK=0` |
 
 Windows and macOS can read text in pictures already. On Linux, install `tesseract`, plus `ffmpeg` or ImageMagick for
-pictures that aren't PNG. This has only been tested on Windows so far. Saved copies are deleted after a day, the next
-time the server starts.
+pictures that aren't PNG. This has only been tested on Windows so far. Saved pictures are deleted the next time the
+server starts, once they're a day old.
 
 ## Long chats
 
