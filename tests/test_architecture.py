@@ -32,6 +32,13 @@ def imports(path, inside):
     """The package's own modules a file imports, at any depth. inside: it is in a subpackage."""
     out = set()
     for n in ast.walk(ast.parse(read(path))):
+        full = [n.module or ""] if isinstance(n, ast.ImportFrom) and not n.level else \
+            [a.name for a in n.names] if isinstance(n, ast.Import) else []
+        for name in full:       # import fuv_gemini.loop, from fuv_gemini.loop import x, from fuv_gemini import loop
+            if name == "fuv_gemini" and isinstance(n, ast.ImportFrom):
+                out |= {a.name for a in n.names}
+            elif name.startswith("fuv_gemini."):
+                out.add(name.split(".")[1])
         if isinstance(n, ast.ImportFrom) and n.level:
             if inside and n.level == 1:
                 continue

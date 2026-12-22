@@ -44,6 +44,7 @@ r = talk(req(1, "initialize", protocolVersion="2025-06-18"), {"jsonrpc": "2.0", 
 ok([m["id"] for m in r] == [1, 2] and r[0]["result"]["protocolVersion"] == "2025-06-18", "initialize answers, a notification does not")
 ok([t["name"] for t in r[1]["result"]["tools"]] == ["ask_fuv_gemini", "gemini_agent", "gemini_agent_result", "gemini_notes"], "tools/list: the four tools, in order")
 
+ok([code(m) for m in talk("[" * 200000, req(1, "ping"))] == [-32700, None], "thousands of nested brackets don't stop it either")
 r = talk("{broken", "[1]", {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}, req(2, "nope"), {"jsonrpc": "2.0", "id": 3, "method": "ping", "params": [1]}, req(4, "ping"))
 ok([code(m) for m in r] == [-32700, -32600, -32602, -32601, -32602, None], "bad messages get an error and the server keeps going")
 
@@ -57,6 +58,16 @@ ok(most[0] == 1, "questions still run one at a time")
 ok(text(r[2]) == "answer to a\n\n[session: s1]" and r[2]["result"]["isError"] is False, "closing the input still delivers the answers")
 r = talk(call(1, "ask_fuv_gemini", question="boom"), call(2, "ask_fuv_gemini", question="c"))
 ok(r[0]["result"]["isError"] and "HTTP 500" in text(r[0]) and "answer to c" in text(r[1]), "a failed question does not stop the next one")
+
+class _Gone(_Out):
+    def write(self, s): raise BrokenPipeError()
+asked.clear(); old = sys.stdin, sys.stdout
+sys.stdin, sys.stdout = io.StringIO("".join(json.dumps(call(i, "ask_fuv_gemini", question="q")) + "\n" for i in (1, 2, 3))), _Gone()
+try:
+    t = threading.Thread(target=M.mcp, daemon=True); t.start(); t.join(5)
+finally:
+    sys.stdin, sys.stdout = old
+ok(not t.is_alive() and len(asked) == 1, "editor gone: the server stops and drops the questions still waiting")
 
 # jobs: a fake agent, state files in a temp folder
 tmp = tempfile.TemporaryDirectory()
