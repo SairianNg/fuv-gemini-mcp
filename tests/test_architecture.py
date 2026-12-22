@@ -1,5 +1,5 @@
 """Keeps the code and its documents in step (docs/ARCHITECTURE.md): python3 tests/test_architecture.py"""
-import ast, glob, os, re, sys
+import ast, collections, glob, os, re, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import fuv_gemini  # noqa: F401
@@ -65,6 +65,37 @@ def cycle(m, trail=()):
     return next((c for c in (cycle(d, trail + (m,)) for d in sorted(graph.get(m, ()))) if c), None)
 loops = {c for c in map(cycle, sorted(graph)) if c}
 ok(not loops, "no import cycles %s" % (loops or ""))
+
+# Copied code: the same statement twice, whatever its variables are called. Copies that were here before the rule
+# are counted per file (how many extra copies); a number only goes down. A new copy: make one function of it and call that.
+COPY_SIZE = 22      # syntax nodes; smaller repeats are ordinary Python
+KNOWN_COPIES = {"apply.py": 2, "auth.py": 2, "checks.py": 2, "cli.py": 1, "cli.py + repl.py": 1, "loop.py": 2, "pictures.py": 1, "vision.py": 14}
+
+
+def shape(stmt):
+    stmt = ast.parse(ast.unparse(stmt))
+    for n in ast.walk(stmt):
+        if isinstance(n, ast.Name): n.id = "_"
+        elif isinstance(n, ast.arg): n.arg = "_"
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)): n.name = "_"
+    return ast.dump(stmt)
+
+
+same = collections.defaultdict(list)
+for path in sorted(glob.glob(os.path.join(ROOT, "fuv_gemini", "**", "*.py"), recursive=True)):
+    rel = os.path.relpath(path, os.path.join(ROOT, "fuv_gemini")).replace(os.sep, "/")
+    for n in ast.walk(ast.parse(read(path))):
+        if isinstance(n, ast.stmt) and not isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef)) and sum(1 for _ in ast.walk(n)) >= COPY_SIZE:
+            same[shape(n)].append((rel, n.lineno))
+copies, extra = collections.defaultdict(list), collections.Counter()
+for places in same.values():
+    if len(places) > 1:
+        where = " + ".join(sorted({f for f, _ in places}))
+        copies[where].append(" = ".join("%s:%d" % p for p in places)); extra[where] += len(places) - 1
+for where in sorted(set(copies) | set(KNOWN_COPIES)):
+    now, known = extra[where], KNOWN_COPIES.get(where, 0)
+    ok(now <= known, "no new copied code in %s %s" % (where, "" if now <= known else "(%d, was %d): %s" % (now, known, "; ".join(sorted(copies[where])))))
+    ok(now >= known, "KNOWN_COPIES is up to date for %s %s" % (where, "" if now >= known else "(lower it to %d)" % now))
 
 doc = read("docs", "ARCHITECTURE.md")
 rows = {r[0].strip(): set(re.findall(r"`(\w+)`", r[1])) for r in re.findall(r"^\| \d ([^|]+)\|([^|]+)\|", doc, re.M)}

@@ -4,12 +4,11 @@ import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import DEFAULT_TURNS, RUNS_SUMMARY, SECONDS_PER_TURN, MAX_WRITE_LINES, AGENT_MODEL, ALIASES, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_REPLY, MAX_WRITE_REPLY, NOTE_MAX, RUNS, STALL_STOP, STUCK_ERRORS, WRITE_TOOLS
-from .transport import _red
 from .rules import OPENINGS, AGENT_RULES, CHECK_RULES, MULTI_RULES, NOTES_RULES, WEB_RULES, WRITE_RULES
 from .notes import notes_block, notes_names
 from .tools import _Tools
 from .snapshot import _git, repo_root, snap_diff, snapshot
-from .parse import _parse
+from .parse import _parse, _red
 from .checks import _Checker, check_specs, run_check
 from .context import Workspace, build
 from .jobspec import job_spec, touch_refused

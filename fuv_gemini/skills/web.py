@@ -1,5 +1,6 @@
 """web_search: only in web=true jobs (never together with write)."""
-from ..transport import _red, _resolve
+from ..parse import _red
+from ..transport import _resolve
 from .. import transport
 from . import skill
 
