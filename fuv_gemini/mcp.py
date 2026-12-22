@@ -1,5 +1,5 @@
 """The MCP server: JSON-RPC over stdin/stdout. What the tools are and do is in mcp_tools.py."""
-import json, queue, sys, threading
+import json, os, queue, sys, threading
 from .mcp_tools import TOOLS
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
@@ -7,20 +7,16 @@ PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600,
 
 class _Lane:
     """Runs its calls one after another in a thread of its own. The thread is a daemon, so Ctrl+C still stops
-    the server at once instead of waiting minutes for Gemini. Once an answer can't be delivered the editor is
-    gone: the calls still waiting are dropped, not sent to Gemini."""
+    the server at once instead of waiting minutes for Gemini."""
     def __init__(self):
-        self.calls, self.gone = queue.Queue(), False
+        self.calls = queue.Queue()
         threading.Thread(target=self._work, daemon=True).start()
 
     def _work(self):
         while True:
             call = self.calls.get()
             try:
-                if not self.gone:
-                    call()
-            except (OSError, ValueError):   # stdout is broken or closed; a tool's own errors never get here
-                self.gone = True
+                call()
             finally:
                 self.calls.task_done()
 
@@ -37,9 +33,15 @@ def mcp():
     lock, lanes = threading.Lock(), {}
 
     def send(mid, **body):
+        line = json.dumps(dict({"jsonrpc": "2.0", "id": mid}, **body)) + "\n"
         with lock:
-            sys.stdout.write(json.dumps(dict({"jsonrpc": "2.0", "id": mid}, **body)) + "\n")
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            except (OSError, ValueError):   # broken or closed: the editor is gone
+                # Stop everything now: nothing still waiting may reach Gemini. _exit, because the main thread
+                # can be stuck reading input that never comes.
+                os._exit(1)
 
     def fail(mid, code, message):
         send(mid, error={"code": code, "message": message})

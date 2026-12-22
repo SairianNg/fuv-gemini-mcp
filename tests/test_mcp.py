@@ -1,5 +1,5 @@
 """The MCP server's side of the conversation, with a fake Gemini: python3 tests/test_mcp.py"""
-import io, json, os, sys, tempfile, threading, time
+import io, json, os, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fuv_gemini  # noqa: F401  (fuv_gemini.mcp is a function that hides its module, so modules come from sys.modules)
 M, T, J = (sys.modules["fuv_gemini." + n] for n in ("mcp", "mcp_tools", "jobs"))
@@ -45,6 +45,8 @@ ok([m["id"] for m in r] == [1, 2] and r[0]["result"]["protocolVersion"] == "2025
 ok([t["name"] for t in r[1]["result"]["tools"]] == ["ask_fuv_gemini", "gemini_agent", "gemini_agent_result", "gemini_notes"], "tools/list: the four tools, in order")
 
 ok([code(m) for m in talk("[" * 200000, req(1, "ping"))] == [-32700, None], "thousands of nested brackets don't stop it either")
+deep = json.loads("[" * 500 + "]" * 500)
+ok([code(m) for m in talk(req(1, "ping", x=deep), req(2, "tools/call", name=deep), req(3, "ping"))] == [None, -32602, None], "nor does deep nesting that still parses")
 r = talk("{broken", "[1]", {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}, req(2, "nope"), {"jsonrpc": "2.0", "id": 3, "method": "ping", "params": [1]}, req(4, "ping"))
 ok([code(m) for m in r] == [-32700, -32600, -32602, -32601, -32602, None], "bad messages get an error and the server keeps going")
 
@@ -59,15 +61,27 @@ ok(text(r[2]) == "answer to a\n\n[session: s1]" and r[2]["result"]["isError"] is
 r = talk(call(1, "ask_fuv_gemini", question="boom"), call(2, "ask_fuv_gemini", question="c"))
 ok(r[0]["result"]["isError"] and "HTTP 500" in text(r[0]) and "answer to c" in text(r[1]), "a failed question does not stop the next one")
 
-class _Gone(_Out):
-    def write(self, s): raise BrokenPipeError()
-asked.clear(); old = sys.stdin, sys.stdout
-sys.stdin, sys.stdout = io.StringIO("".join(json.dumps(call(i, "ask_fuv_gemini", question="q")) + "\n" for i in (1, 2, 3))), _Gone()
+# The editor stops reading but leaves our input open. A real process, because the server ends itself.
+server = """import sys, time
+sys.path.insert(0, %r)
+import fuv_gemini
+T = sys.modules["fuv_gemini.mcp_tools"]
+def ask(q, *a): print("ASKED", file=sys.stderr, flush=True); time.sleep(.3); return "x", "s"
+def start(a): print("STARTED", file=sys.stderr, flush=True); time.sleep(1.5); return {"job": "j", "status": "running"}
+T.ask, T.start_job = ask, start
+fuv_gemini.mcp()""" % os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+p = subprocess.Popen([sys.executable, "-c", server], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+p.stdout.close()
+for m in [call(i, "ask_fuv_gemini", question="q") for i in (1, 2, 3)] + [call(i, "gemini_agent", task="t", dir=".") for i in (4, 5)]:
+    p.stdin.write((json.dumps(m) + "\n").encode())
+p.stdin.flush()
 try:
-    t = threading.Thread(target=M.mcp, daemon=True); t.start(); t.join(5)
-finally:
-    sys.stdin, sys.stdout = old
-ok(not t.is_alive() and len(asked) == 1, "editor gone: the server stops and drops the questions still waiting")
+    p.wait(10); stopped = True
+except subprocess.TimeoutExpired:
+    p.kill(); stopped = False
+said = p.stderr.read().decode()
+ok(stopped and said.count("ASKED") == 1 and said.count("STARTED") == 1, "editor gone: the server stops by itself, and nothing still waiting is sent")
+p.stderr.close()
 
 # jobs: a fake agent, state files in a temp folder
 tmp = tempfile.TemporaryDirectory()
@@ -90,8 +104,8 @@ for _ in range(100):
     time.sleep(.05)
 r = talk(*[call(i, "gemini_agent_result", job=j) for i, j in enumerate(ids, 1)])
 ok([m["result"]["isError"] for m in r] == [False, False, True] and peak[0] == 2, "results: two fine, the failed one marked as an error, never more than two at once")
-r = talk(call(1, "gemini_agent", task="x", dir=tmp.name, write=True, web=True), call(2, "gemini_agent", task="x"), call(3, "gemini_notes", action="fly", name="n"))
-ok(all(m["result"]["isError"] for m in r), "write+web, a missing dir and a wrong notes action are refused")
+r = talk(call(1, "gemini_agent", goal="g", done_when="d", dir=tmp.name, write=True, web=True), call(2, "gemini_agent", task="x"), call(3, "gemini_notes", action="fly", name="n"))
+ok(all(m["result"]["isError"] and why in text(m) for m, why in zip(sorted(r, key=lambda m: m["id"]), ("write and web", "dir is required", "action must be"))), "write+web, a missing dir and a wrong notes action are refused")
 
 time.sleep(.2); tmp.cleanup()
 if fails:
