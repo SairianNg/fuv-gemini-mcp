@@ -33,7 +33,7 @@ T.URL = "https://example.invalid/assist"
 src = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(ROOT, "fuv_gemini", "**", "*.py"), recursive=True))
 ok([src.count('"%s"' % k) for k in ("groundedContent", "textGroundingMetadata", "documentMetadata")] == [1, 1, 1], "only one place knows the shape of the reply")
 ok(src.count("def _red(") == 1 and fg._red is parse._red and not hasattr(T, "_red"), "_red has one home, parse.py")
-ok(fg._red("write to an.b+c@x.edu.vn now") == "write to [email] now", "_red hides an email address")
+ok(fg._red("write to an.b+c@mail.example now") == "write to [email] now", "_red hides an email address")
 
 # text: joined over parts and chunks, thoughts left out, ends stripped
 reply(chunk(part(" a"), part("hidden", thought=True), state="IN_PROGRESS"), chunk(part("b ")), chunk(state="SUCCEEDED", session="s/2"))
@@ -73,6 +73,16 @@ ok(T.ask("q") == ("t", None) and T._assist_raw("q", "neon") == ("t", None, False
 
 reply(chunk(painted, {"groundedContent": {"content": {"text": "t"}, "textGroundingMetadata": {"references": None, "segments": None}}}))
 ok(T.look("p") == "t" and T._assist_raw("q", "neon")[0] == "t", "empty source lists are not an error")
+
+def raw(refs, segs):
+    reply(chunk({"groundedContent": {"content": {"text": "t"}, "textGroundingMetadata": {"references": refs, "segments": segs}}}))
+    try:
+        return T._assist_raw("q", "neon")
+    except RuntimeError as e:
+        return "incomplete sources" in str(e)
+points = [{"text": "x", "referenceIndices": [0]}]
+ok(raw(None, points) is True and raw([None], points) is True and raw([None], None) is True, "a used source that is missing stops the answer: it could be a saved memory")
+ok(raw([{}], points) == ("t", None, False) and raw([], points) == ("t", None, False), "an empty source list or an unnamed source does not, as before")
 
 empty_first = part("t", [{}, {"uri": "https://b"}], [{"text": "x", "referenceIndices": [1]}])
 empty_first["groundedContent"]["textGroundingMetadata"]["references"][0] = {}

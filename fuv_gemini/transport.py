@@ -153,13 +153,14 @@ def _first_json_end(s):
 
 class _Reply:
     """What Gemini's reply holds, before each caller picks what it needs."""
-    __slots__ = ("text", "state", "session", "skipped", "painted", "grounding")
+    __slots__ = ("text", "state", "session", "skipped", "painted", "grounding", "unsure")
 
 
 def _read_reply(chunks):
     """The only place that knows the shape of Gemini's reply: chunks in, one _Reply out."""
     r = _Reply()
     r.state, r.session, r.skipped, r.painted = None, None, [], False
+    r.unsure = False    # a source was used, but Gemini sent null instead of what it is
     r.grounding = []    # per reply part: ([document metadata, ...], [segment, ...]); a segment points into its own list
     text = []           # thoughts are left out
     for ch in chunks:
@@ -181,9 +182,11 @@ def _read_reply(chunks):
                 text.append(c["text"])
             meta = g.get("textGroundingMetadata")
             if meta:
+                refs, segments = meta.get("references", []), meta.get("segments") or []
+                if (None in refs) if refs is not None else any((sg or {}).get("referenceIndices") for sg in segments):
+                    r.unsure = True
                 # an empty source keeps its place: segments point at sources by number
-                r.grounding.append(([(ref or {}).get("documentMetadata") or {} for ref in meta.get("references") or []],
-                                    meta.get("segments") or []))
+                r.grounding.append(([(ref or {}).get("documentMetadata") or {} for ref in refs or []], segments))
     r.text = text[0] if len(text) == 1 else "".join(text)   # one piece: the usual case while streaming
     return r
 
@@ -267,6 +270,8 @@ def look(prompt, timeout=150):
 def _assist_raw(query, model, web=False, cut=False):
     chunks = _assist_chunks(query, model, web=web, cut=cut, timeout=300, tries=3)
     r = _read_reply(chunks)
+    if r.unsure:   # it could be a saved memory, so nobody may act on this answer
+        raise RuntimeError("Gemini's answer came with incomplete sources, so it wasn't used. Try again")
     out, state, memory, sources, segs = r.text.strip(), r.state, False, [], []
     for refs, segments in r.grounding:
         for d in refs:

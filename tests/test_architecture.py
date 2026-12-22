@@ -67,9 +67,9 @@ loops = {c for c in map(cycle, sorted(graph)) if c}
 ok(not loops, "no import cycles %s" % (loops or ""))
 
 # Copied code: the same statement twice, whatever its variables are called. Copies that were here before the rule
-# are counted per file; a number only goes down. A new copy: make one function of it and call that.
+# are counted per file (how many extra copies); a number only goes down. A new copy: make one function of it and call that.
 COPY_SIZE = 22      # syntax nodes; smaller repeats are ordinary Python
-KNOWN_COPIES = {"apply.py": 2, "auth.py": 1, "checks.py": 2, "cli.py": 1, "cli.py + repl.py": 1, "loop.py": 2, "pictures.py": 1, "vision.py": 12}
+KNOWN_COPIES = {"apply.py": 2, "auth.py": 2, "checks.py": 2, "cli.py": 1, "cli.py + repl.py": 1, "loop.py": 2, "pictures.py": 1, "vision.py": 14}
 
 
 def shape(stmt):
@@ -77,6 +77,7 @@ def shape(stmt):
     for n in ast.walk(stmt):
         if isinstance(n, ast.Name): n.id = "_"
         elif isinstance(n, ast.arg): n.arg = "_"
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)): n.name = "_"
     return ast.dump(stmt)
 
 
@@ -86,12 +87,13 @@ for path in sorted(glob.glob(os.path.join(ROOT, "fuv_gemini", "**", "*.py"), rec
     for n in ast.walk(ast.parse(read(path))):
         if isinstance(n, ast.stmt) and not isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef)) and sum(1 for _ in ast.walk(n)) >= COPY_SIZE:
             same[shape(n)].append((rel, n.lineno))
-copies = collections.defaultdict(list)
+copies, extra = collections.defaultdict(list), collections.Counter()
 for places in same.values():
     if len(places) > 1:
-        copies[" + ".join(sorted({f for f, _ in places}))].append(" = ".join("%s:%d" % p for p in places))
+        where = " + ".join(sorted({f for f, _ in places}))
+        copies[where].append(" = ".join("%s:%d" % p for p in places)); extra[where] += len(places) - 1
 for where in sorted(set(copies) | set(KNOWN_COPIES)):
-    now, known = len(copies[where]), KNOWN_COPIES.get(where, 0)
+    now, known = extra[where], KNOWN_COPIES.get(where, 0)
     ok(now <= known, "no new copied code in %s %s" % (where, "" if now <= known else "(%d, was %d): %s" % (now, known, "; ".join(sorted(copies[where])))))
     ok(now >= known, "KNOWN_COPIES is up to date for %s %s" % (where, "" if now >= known else "(lower it to %d)" % now))
 
