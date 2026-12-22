@@ -23,7 +23,7 @@ Login:     fuv-gemini login                  sign in to your FUV account in the 
 Doctor:    fuv-gemini doctor [--port 8799]   check settings, sign-in, Google, serve and editor configs
 MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
 """
-from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, mcp, apply, repl, vision, pictures, serve, doctor, cli
+from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, jobs, mcp_tools, mcp, apply, repl, vision, pictures, serve, doctor, cli
 from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
 from .auth import login_warning, token
 from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _red, _resolve, ask, list_models, look
@@ -37,7 +37,9 @@ from .context import Workspace, _shrink_act, build, ledger_line
 from .jobspec import FIELDS, job_spec, touch_refused
 from .loop import _pad_text, _pad_update, _preload_args, agent
 from .batch import batch
-from .mcp import AGENT_TOOL, NOTES_TOOL, RESULT_TOOL, TOOL, _JOBS, _SLOTS, _job_file, job_status, mcp, notes_call, start_job
+from .jobs import _JOBS, _job_file, job_status, start_job
+from .mcp_tools import AGENT_TOOL, NOTES_TOOL, RESULT_TOOL, TOOL, TOOLS, notes_call
+from .mcp import mcp
 from .apply import apply_diff, diff_of
 from .repl import chat
 from .cli import main

@@ -43,7 +43,7 @@ _CRED = os.path.join(_TMP.name, "credentials.db")
 open(_CRED, "wb").close()
 os.utime(_CRED, (1000, 1000))
 auth.GCLOUD_DIR = _TMP.name
-auth._Lock = _DummyLock
+_RealLock, auth._Lock = auth._Lock, _DummyLock
 transport.URL = "https://example.invalid/v1/assistants/default:streamAssist"
 transport.PROJECT = "test-project"
 
@@ -231,7 +231,7 @@ class _P:
         return 0 if _P.mode == "ok" else 1
     def kill(self): self.killed = True
 real_popen, real_stdin, real_run = auth.subprocess.Popen, sys.stdin, auth.subprocess.run
-auth.subprocess.Popen = _P; auth.subprocess.run = lambda *a, **k: None
+auth.subprocess.Popen = _P; auth.subprocess.run = lambda *a, **k: auth.subprocess.CompletedProcess(a, 0, "", "")   # no DISPLAY: it asks systemctl
 try:
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
@@ -256,6 +256,30 @@ finally:
     auth.subprocess.Popen, sys.stdin, auth.subprocess.run = real_popen, real_stdin, real_run
 
 _TMP.cleanup()
+# A job start renews the sign-in while a question asks for a token: each needs what the other holds.
+_home = tempfile.TemporaryDirectory()
+_cred2 = os.path.join(_home.name, "credentials.db")
+open(_cred2, "wb").close()
+_keep_dir, auth.GCLOUD_DIR = auth.GCLOUD_DIR, _home.name
+_done, _opened, _logins, _got = [False], threading.Event(), [], []
+def _slow_login(env):
+    _logins.append(1); _opened.set(); time.sleep(.3); _done[0] = True; os.utime(_cred2); return 0
+_keep = auth._Lock, auth._run_login, auth._print_token, os.environ.get("HOME"), os.environ.get("USERPROFILE"), os.environ.get("DISPLAY"), os.environ.get("FUV_GEMINI_AUTO_LOGIN")
+auth._Lock, auth._run_login, auth._print_token = _RealLock, _slow_login, lambda: "tok-new" if _done[0] else ""
+os.environ.update(HOME=_home.name, USERPROFILE=_home.name, DISPLAY=":0", FUV_GEMINI_AUTO_LOGIN="1")
+os.utime(_cred2, (time.time() - 11 * 3600,) * 2)
+auth.clear_token()
+with contextlib.redirect_stderr(io.StringIO()):
+    _a = threading.Thread(target=auth.renew_if_old, daemon=True); _a.start(); _opened.wait(5)
+    _b = threading.Thread(target=lambda: _got.append(auth.token()), daemon=True); _b.start()
+    _a.join(5); _b.join(5)
+ok(not _a.is_alive() and not _b.is_alive() and _got == ["tok-new"] and len(_logins) == 1, "renewing and asking for a token at once: no deadlock, one sign-in")
+auth._Lock, auth._run_login, auth._print_token = _keep[:3]
+auth.GCLOUD_DIR = _keep_dir
+_home.cleanup()
+for _k, _v in zip(("HOME", "USERPROFILE", "DISPLAY", "FUV_GEMINI_AUTO_LOGIN"), _keep[3:]):
+    os.environ.pop(_k, None) if _v is None else os.environ.update({_k: _v})
+
 if fails:
     print("FAILED: %d" % len(fails))
     sys.exit(1)

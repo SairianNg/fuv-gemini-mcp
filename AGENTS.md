@@ -61,8 +61,11 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
 `~/.local/share/fuv-gemini/lib/`). One module per job: `config` (ids, limits, paths), `auth`,
 `transport` (requests to Gemini), `rules` (prompt text), `notes`, `snapshot`, `parse`, `jobspec`
 (goal / done_when / brief files), `context` (what Gemini sees each turn: WORKSPACE, LEDGER, RECENT),
-`checks`, `loop` (the agent, incl. `pack`), `mcp` (server + job slots), `cli`.
+`checks`, `loop` (the agent, incl. `pack`), `jobs` (background jobs, 2 slots), `mcp_tools` (the MCP tools),
+`mcp` (the protocol), `cli`. Which module may import which, where a change goes and what to check in a review:
+`docs/ARCHITECTURE.md`.
 `tests/replay.py` replays a logged run through today's prompt builder without calling Gemini.
 Each thing Gemini can call is in `fuv_gemini/skills/` and registers itself with `@skill(name, when=…)`;
 `when(job)` decides if the job has it switched on. A new skill = a new file there + an import line in
-`skills/__init__.py` + a test. Run `python3 tests/test_harness.py` after any change.
+`skills/__init__.py` + a test. After any change run every `tests/test_*.py`; `test_architecture.py` fails when
+a module is in the wrong layer or SPEC.md misses a tool or input.
