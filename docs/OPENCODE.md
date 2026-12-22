@@ -1,0 +1,88 @@
+# Use Gemini in OpenCode
+
+`fuv-gemini serve` makes FUV's Gemini look like a model running on your computer. [Set up fuv-gemini](../README.md#set-it-up)
+first.
+
+## Set it up
+
+**1. Start the server** and leave it running in its own terminal:
+
+```bash
+fuv-gemini serve
+```
+
+**2. Add this to `~/.config/opencode/opencode.json`** (or to `opencode.json` in one project):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "fuv/neon",
+  "provider": {
+    "fuv": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "FUV Gemini",
+      "options": { "baseURL": "http://127.0.0.1:8799/v1" },
+      "models": {
+        "neon": { "name": "Neon", "limit": { "context": 250000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
+        "carbon": { "name": "Carbon (not for daily use)", "limit": { "context": 250000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
+        "argon": { "name": "Argon", "limit": { "context": 250000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } },
+        "hydrogen": { "name": "Hydrogen", "limit": { "context": 250000, "output": 32000 },
+          "attachment": true, "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] } }
+      }
+    }
+  }
+}
+```
+
+**3. Start `opencode`** and pick a model with `/models`. Tested with OpenCode 1.18 and 2.5.
+
+Use **Neon** for everyday work. Carbon is not meant for daily use, and fuv-gemini reminds you when you run it.
+
+## Good to know
+
+- **OpenCode changes your real files** and runs commands, under its own permission settings.
+- **What OpenCode reads is sent to FUV's Gemini:** your files and the output of commands.
+- **A step takes about 10 to 80 seconds.** The answer arrives all at once.
+- Only programs on your own computer can use the server.
+- OpenCode's skills list is left out.
+
+## Pictures
+
+When you attach a picture:
+
+- your computer reads the exact text in it
+- a separate Gemini call looks at a small, blurry copy for the layout, colours and obvious problems. This takes
+  about a minute per new picture.
+- the original is saved on your computer for a day, and Gemini is told where, so it can measure it with code
+
+**If a small detail matters, say where to look** ("check the bottom left for cracks") or attach a close-up. Gemini
+can zoom in, but not on something it missed in the blurry copy.
+
+| | |
+| --- | --- |
+| A zoom costs | one more Gemini call, about 1 to 2 minutes |
+| Limits | 3 rounds per reply with up to 2 zooms each, 8 zooms per picture |
+| Works best on | screenshots, charts, pages of text, drawings |
+| Treat as a guess | anything it says about photos |
+| Turn the look off | set `FUV_GEMINI_LOOK=0` |
+
+Windows and macOS can read text in pictures already. On Linux, install `tesseract`, plus `ffmpeg` or ImageMagick for
+pictures that aren't PNG. This has only been tested on Windows so far. Saved pictures are deleted the next time the
+server starts, once they're a day old.
+
+## Long chats
+
+OpenCode shortens a chat when it reaches about 218,000 tokens with the settings above.
+
+- **Old settings are updated for you.** If your config still says `"context": 200000`, `serve` changes it to 250000 when
+  it starts and keeps the old file, with `.fuv-backup` added to its name. Numbers you chose yourself are left alone.
+- **`opencode run` finishes properly.** If OpenCode shortens the chat right after the final answer and sends its automatic
+  "Continue", `serve` answers it at once so the work doesn't start again.
+
+## Check that it works
+
+With `serve` running, open <http://127.0.0.1:8799/v1/models>. It should list neon, carbon, argon and hydrogen. If not, run
+`fuv-gemini doctor`.
