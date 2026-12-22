@@ -94,6 +94,15 @@ def _run_login(env):
 
 
 def auto_login(why, force=False):
+    """Sign in, then forget the old token. Lock order: token() holds _TOKEN_LOCK while it waits for the login
+    file, so nothing may take _TOKEN_LOCK while it holds that file; clear_token() waits until it is released."""
+    done = _login_once(why, force)
+    if done:
+        clear_token()
+    return done
+
+
+def _login_once(why, force):
     """Run the official gcloud sign-in: it opens the browser, and the FUV Microsoft sign-in goes through
     when the browser is already signed in. No clicking or scraping by us. One at a time (lock file);
     a second job waiting on the lock just reuses the new sign-in. Off with FUV_GEMINI_AUTO_LOGIN=0."""
@@ -103,7 +112,6 @@ def auto_login(why, force=False):
     before = _signin_time()
     with _Lock(lock):
         if _signin_time() != before and _print_token():   # someone else signed in while we waited
-            clear_token()
             return True
         sys.stderr.write("fuv-gemini: %s; opening the FUV sign-in in your browser (waits %d s)...\n"
                          % (why, LOGIN_WAIT))
@@ -121,14 +129,10 @@ def auto_login(why, force=False):
                 if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
                     sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; run: fuv-gemini login --phone\n")
                     return False
-            code = _run_login(env)
+            return _run_login(env) == 0
         except (subprocess.TimeoutExpired, OSError) as e:
             sys.stderr.write("fuv-gemini: sign-in did not finish: %s\n" % e)
             return False
-        if code == 0:
-            clear_token()
-            return True
-        return False
 
 
 PHONE_WAIT = 600          # seconds to open the link on another device and paste the code back

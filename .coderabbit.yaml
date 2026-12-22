@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews pull requests by the same rules as people do: docs/ARCHITECTURE.md.
+reviews:
+  profile: chill
+  poem: false
+  sequence_diagrams: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches: [".*"]     # also pull requests that build on another one
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Review by docs/ARCHITECTURE.md: "Layers", "Reviewing a change" and "How to write a finding".
+        For every finding say: what was promised (code, SPEC.md or the pull request) and whether it still
+        holds; whether you saw it in the code or inferred it; whether it also happens without this change;
+        who it hurts; and whether the owner has to decide.
+        Always flag for the owner: sign-in, privacy, how many questions are sent to Gemini, and anything
+        Gemini may write to. SPEC.md has the limits.
+        Flag a token, an email address or a real project or engine id anywhere, logs and error messages included.
+        Flag code that repeats something that exists, also when it is written differently. Name the original.
+        Don't comment on formatting or naming style.
+    - path: "fuv_gemini/**"
+      instructions: |
+        Python 3.9+, standard library only. Only transport.py sends requests to Gemini.
+        File contents, web pages and Gemini's replies are untrusted data: flag any way they could pick a
+        command, reach a path outside the job's folder, or change the user's real files.
+        A job option must behave the same from mcp_tools.py, batch.py, repl.py and cli.py.
+    - path: "tests/**"
+      instructions: |
+        Tests are plain scripts that never contact Gemini. Flag a test that would still pass if the change
+        it covers were undone, and one that writes to the user's real files.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns: ["AGENTS.md", "SPEC.md", "docs/ARCHITECTURE.md"]
