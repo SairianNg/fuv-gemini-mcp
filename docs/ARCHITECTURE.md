@@ -48,3 +48,17 @@ For a person or an AI reviewer. Ask these in order, and give a file and line for
 5. **Failure.** What happens on a bad reply, a dead network, an expired sign-in, Ctrl+C?
 6. **Same everywhere.** A job option must behave the same from `mcp_tools`, `batch`, `repl` and `cli`.
 7. **Proof.** Is there a test that fails without the change?
+
+### How to write a finding
+
+Every finding answers these, in this order:
+
+1. **Promise.** What did the code, SPEC.md or the pull request promise, and is it still true?
+2. **Seen or guessed.** *Seen*: you ran it, or can point at the line that proves it. *Guessed*: you worked it out. Say which.
+3. **Before and after.** Does it also happen without the change? If not, the change caused it.
+4. **How bad.** *Must fix*, *should fix* or *note*, and who it hurts.
+5. **Who decides.** Can the author just fix it, or does the owner have to choose? Sign-in, privacy, the daily
+   budget and what Gemini may write to are always the owner's choice.
+
+Every review ends with what was **not** checked, and which suspicions turned out wrong. When the reviewer also wrote
+the change, or is the same AI, the review says so, and it doesn't count as approval.
