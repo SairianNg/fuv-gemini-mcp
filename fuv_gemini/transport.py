@@ -1,9 +1,9 @@
-"""Talking to Gemini Enterprise: streamAssist requests, stream parsing, redaction, ask()."""
+"""Talking to Gemini Enterprise: streamAssist requests, stream parsing, ask()."""
 import http.client, json, os, socket, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import ALIASES, CONNECT_TIMEOUT, DEFAULT_MODEL, EMAIL, NO_SETTINGS, PROJECT, URL
+from .config import ALIASES, CONNECT_TIMEOUT, DEFAULT_MODEL, NO_SETTINGS, PROJECT, URL
 from . import auth as _auth
 from .parse import _DEC
 
@@ -87,31 +87,22 @@ def ask(question, session=None, web=False, model=None):
         raise RuntimeError("HTTP %s: %s" % (e.code, msg[:500]))
     if isinstance(chunks, dict):
         chunks = [chunks]
-    text, sources, sess, state, skipped = [], [], None, None, []
-    for ch in chunks:
-        a = ch.get("answer", {})
-        state = a.get("state", state)
-        skipped += a.get("assistSkippedReasons", [])
-        for rep in a.get("replies", []):
-            g = rep.get("groundedContent", {})
-            c = g.get("content", {})
-            if c.get("text") and not c.get("thought"):
-                text.append(c["text"])
-            for ref in g.get("textGroundingMetadata", {}).get("references", []):
-                d = ref.get("documentMetadata", {})
-                if d.get("title") or d.get("uri"):
-                    s = "%s %s" % (d.get("title", ""), d.get("uri", ""))
-                    if s.strip() not in sources:
-                        sources.append(s.strip())
-        sess = (ch.get("sessionInfo") or {}).get("session", sess)
-    out = "".join(text).strip()
+    r = _read_reply(chunks)
+    sources, state, skipped = [], r.state, r.skipped
+    for refs, _segments in r.grounding:
+        for d in refs:
+            if d.get("title") or d.get("uri"):
+                s = "%s %s" % (d.get("title", ""), d.get("uri", ""))
+                if s.strip() not in sources:
+                    sources.append(s.strip())
+    out = r.text.strip()
     if not out and "NON_ASSIST_SEEKING_QUERY_IGNORED" in skipped:   # e.g. a bare "say hello"
         out = "Gemini skipped this because it looked like a greeting, not a question. Try asking a question."
     elif not out:
         out = "(no answer, state %s%s)" % (state, ": " + ", ".join(skipped) if skipped else "")
     if sources:
         out += "\n\nSources:\n" + "\n".join("- " + s for s in sources[:10])
-    return out, sess
+    return out, r.session
 
 
 def list_models():
@@ -142,10 +133,6 @@ def _resolve(u):
     return _RESOLVED[u]
 
 
-def _red(s):
-    return EMAIL.sub("[email]", s)
-
-
 # Agent turns: the model often keeps going after its one action, inventing <TOOL_RESULTS> and further
 # turns (one PAGE job spent ~4 min per turn writing 50k+ chars of fake transcript). Read the stream as it
 # arrives and hang up once ONE WHOLE JSON object is complete and more text follows it.
@@ -164,13 +151,45 @@ def _first_json_end(s):
         return -1
 
 
+class _Reply:
+    """What Gemini's reply holds, before each caller picks what it needs."""
+    __slots__ = ("text", "state", "session", "skipped", "painted", "grounding")
+
+
+def _read_reply(chunks):
+    """The only place that knows the shape of Gemini's reply: chunks in, one _Reply out."""
+    r = _Reply()
+    r.state, r.session, r.skipped, r.painted = None, None, [], False
+    r.grounding = []    # per reply part: ([document metadata, ...], [segment, ...]); a segment points into its own list
+    text = []           # thoughts are left out
+    for ch in chunks:
+        if ch.get("_cut"):
+            r.state = "CUT"  # we hung up once it started inventing the next turn; the action before is whole
+            continue
+        a = ch.get("answer", {})
+        r.state = a.get("state", r.state)
+        if a.get("assistSkippedReasons"):
+            r.skipped += a["assistSkippedReasons"]
+        if ch.get("sessionInfo"):
+            r.session = ch["sessionInfo"].get("session", r.session)
+        for rep in a.get("replies", []):
+            g = rep.get("groundedContent", {})
+            c = g.get("content", {})
+            if c.get("file"):
+                r.painted = True
+            if c.get("text") and not c.get("thought"):
+                text.append(c["text"])
+            meta = g.get("textGroundingMetadata")
+            if meta:
+                # an empty source keeps its place: segments point at sources by number
+                r.grounding.append(([(ref or {}).get("documentMetadata") or {} for ref in meta.get("references") or []],
+                                    meta.get("segments") or []))
+    r.text = text[0] if len(text) == 1 else "".join(text)   # one piece: the usual case while streaming
+    return r
+
+
 def _chunk_text(ch):
-    out = []
-    for rep in ch.get("answer", {}).get("replies", []):
-        c = rep.get("groundedContent", {}).get("content", {})
-        if c.get("text") and not c.get("thought"):
-            out.append(c["text"])
-    return "".join(out)
+    return _read_reply((ch,)).text
 
 
 def _read_stream(r):
@@ -238,56 +257,33 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
 def look(prompt, timeout=150):
     """One sessionless neon request to paint and describe a shrunk picture; returns text or None."""
     chunks = _assist_chunks(prompt, "neon", timeout=timeout, tries=1)
-    text, painted, skipped = [], False, False
-    for ch in chunks:
-        a = ch.get("answer", {})
-        if a.get("assistSkippedReasons"):
-            skipped = True
-        for rep in a.get("replies", []):
-            c = rep.get("groundedContent", {}).get("content", {})
-            if c.get("file"):
-                painted = True
-            if c.get("text") and not c.get("thought"):
-                text.append(c["text"])
-    out = "".join(text).strip()
-    if skipped or not painted or not out:
+    r = _read_reply(chunks)
+    out = r.text.strip()
+    if r.skipped or not r.painted or not out:
         return None
     return out
 
 
 def _assist_raw(query, model, web=False, cut=False):
     chunks = _assist_chunks(query, model, web=web, cut=cut, timeout=300, tries=3)
-    text, state, memory, sources, segs = [], None, False, [], []
-    for ch in chunks:
-        if ch.get("_cut"):
-            state = "CUT"  # we hung up once it started inventing the next turn; the action before is whole
-            continue
-        a = ch.get("answer", {})
-        state = a.get("state", state)
-        for rep in a.get("replies", []):
-            g = rep.get("groundedContent", {})
-            c = g.get("content", {})
-            if c.get("text") and not c.get("thought"):
-                text.append(c["text"])
-            tgm = g.get("textGroundingMetadata", {})
-            refs = tgm.get("references", [])
-            for ref in refs:
-                d = ref.get("documentMetadata") or {}
-                if d.get("uri", "").startswith("memory://"):
-                    memory = True
-                elif (d.get("uri") or d.get("title")) and len(sources) < 12:
-                    s = {"title": d.get("title", ""), "url": d.get("uri", "")}
-                    if s not in sources:
-                        sources.append(s)
-            for sg in tgm.get("segments", []):
-                urls = [(refs[i].get("documentMetadata") or {}).get("uri", "") for i in sg.get("referenceIndices", [])
-                        if isinstance(i, int) and 0 <= i < len(refs)]
-                urls = [u for u in urls if u and not u.startswith("memory://")]
-                if sg.get("text"):
-                    segs.append({"text": sg["text"], "urls": urls})
+    r = _read_reply(chunks)
+    out, state, memory, sources, segs = r.text.strip(), r.state, False, [], []
+    for refs, segments in r.grounding:
+        for d in refs:
+            if d.get("uri", "").startswith("memory://"):
+                memory = True
+            elif (d.get("uri") or d.get("title")) and len(sources) < 12:
+                s = {"title": d.get("title", ""), "url": d.get("uri", "")}
+                if s not in sources:
+                    sources.append(s)
+        for sg in segments:
+            urls = [refs[i].get("uri", "") for i in sg.get("referenceIndices", [])
+                    if isinstance(i, int) and 0 <= i < len(refs)]
+            urls = [u for u in urls if u and not u.startswith("memory://")]
+            if sg.get("text"):
+                segs.append({"text": sg["text"], "urls": urls})
     if web:
-        return "".join(text).strip(), state, memory, sources, segs
-    out = "".join(text).strip()
+        return out, state, memory, sources, segs
     if state == "CUT":  # keep the first whole JSON object, drop the invented continuation
         end = _first_json_end(out)
         out = out[:end].strip() if end > 0 else out

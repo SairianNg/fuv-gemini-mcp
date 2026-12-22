@@ -2,7 +2,7 @@
 import re as _re
 from pathlib import Path as _Path
 from ..config import DENY, MAX_LINES, MAX_OUT
-from ..transport import _red
+from ..parse import _red
 from . import skill
 
 

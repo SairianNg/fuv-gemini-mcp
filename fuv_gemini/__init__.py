@@ -26,12 +26,12 @@ MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemi
 from . import config, auth, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, jobs, mcp_tools, mcp, apply, repl, vision, pictures, serve, doctor, cli
 from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
 from .auth import login_warning, token
-from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _red, _resolve, ask, list_models, look
+from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _resolve, ask, list_models, look
 from .rules import AGENT_RULES, CHECK_RULES, MULTI_RULES, NOTES_RULES, WEB_RULES, WRITE_RULES
 from .notes import _notes_path, notes_add, notes_block, notes_lines, notes_list, notes_names, notes_read, notes_remove, notes_write
 from .tools import _Tools
 from .snapshot import _git, snap_clean, snap_diff, snapshot
-from .parse import _parse
+from .parse import _parse, _red
 from .checks import SANDBOX_MSG, _Checker, _SANDBOX, _inside, _page_diff, _page_facts, _sandbox_ok, check_specs
 from .context import Workspace, _shrink_act, build, ledger_line
 from .jobspec import FIELDS, job_spec, touch_refused

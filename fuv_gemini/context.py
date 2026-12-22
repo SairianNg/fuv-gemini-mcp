@@ -9,7 +9,7 @@ RECENT     the last few steps in full; a read's result points to WORKSPACE inste
 import json
 from . import config
 from .config import WRITE_TOOLS
-from .transport import _red
+from .parse import _red
 
 LINE_CUT = 2000   # one very long line (minified HTML/CSS) is cut, the rest of the view stays
 

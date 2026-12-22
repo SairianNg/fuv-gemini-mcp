@@ -1,8 +1,9 @@
-"""Reading Gemini's JSON reply into one action."""
+"""Reading Gemini's JSON reply into one action, and hiding email addresses in text."""
 import json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
+from .config import EMAIL
 
 
 _DEC = json.JSONDecoder(strict=False)   # strict=False: raw newlines/tabs inside strings are allowed
@@ -59,3 +60,6 @@ def _parse(text):
             o = None
     return o if isinstance(o, dict) and ({"tool", "tools", "final", "blocked", "note"} & o.keys()) else None
 
+
+def _red(s):
+    return EMAIL.sub("[email]", s)

@@ -9,7 +9,7 @@ child ">", and "a, b" groups. No pseudo-classes.
 import re as _re
 from html.parser import HTMLParser
 from ..config import DENY
-from ..transport import _red
+from ..parse import _red
 from . import skill
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}

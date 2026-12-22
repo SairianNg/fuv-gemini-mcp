@@ -17,7 +17,7 @@ A module imports from its own layer or an earlier one, never from a later one, a
 
 | Layer | Modules | Job |
 |---|---|---|
-| 1 base | `config` `parse` `jobspec` `ocfg` `vision` `apply` | settings and pure helpers; import nothing of ours |
+| 1 base | `config` `parse` `jobspec` `ocfg` `vision` `apply` | settings and pure helpers; import only each other |
 | 2 local | `auth` `rules` `notes` `snapshot` | sign-in, prompt text, notes files, the throwaway copy |
 | 3 gemini | `transport` | the only module that sends requests to Gemini |
 | 4 job parts | `checks` `context` `skills` `tools` `pictures` | what a job is built from |
@@ -33,6 +33,7 @@ A module imports from its own layer or an earlier one, never from a later one, a
 | something Gemini can call in a job | a file in `skills/` with `@skill`, an import in `skills/__init__.py`, SPEC.md |
 | a limit | `config.py`, and SPEC.md's table |
 | how a request to Gemini looks | `transport.py` |
+| how Gemini's reply is read | `_read_reply` in `transport.py`, the only place that knows its shape |
 | the MCP protocol itself | `mcp.py`; it knows no tool by name |
 | a new module | one layer above, and the same line in `tests/test_architecture.py` |
 
@@ -48,6 +49,12 @@ For a person or an AI reviewer. Ask these in order, and give a file and line for
 5. **Failure.** What happens on a bad reply, a dead network, an expired sign-in, Ctrl+C?
 6. **Same everywhere.** A job option must behave the same from `mcp_tools`, `batch`, `repl` and `cli`.
 7. **Proof.** Is there a test that fails without the change?
+8. **Duplicates.** Two kinds:
+   - *Copied code.* Does it repeat something that exists? Call the existing function, or make one of both.
+     `tests/test_architecture.py` finds exact repeats, even with other variable names. Same job, written
+     differently, only a reviewer will see.
+   - *Overlapping pull requests.* Does another open one change the same function, or solve the same issue?
+     Say so in both, agree which goes in first, and the second one adapts. Never merge both versions.
 
 ### How to write a finding
 
