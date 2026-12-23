@@ -1,5 +1,5 @@
 """Caller-defined checks: page checks (Node + Playwright) and sandboxed commands."""
-import json, os, shlex, subprocess, sys, urllib.error, urllib.request
+import json, os, shlex, subprocess, sys
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path

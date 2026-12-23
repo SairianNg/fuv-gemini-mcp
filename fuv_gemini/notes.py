@@ -1,8 +1,6 @@
 """gemini_notes: short checked facts kept on disk and shown in later jobs."""
-import json, os, subprocess, sys, urllib.error, urllib.request
-import re as _re, time as _time, uuid as _uuid
-import shutil as _shutil
-from pathlib import Path as _Path
+import os
+import re as _re, time as _time
 from .config import NOTES_DIR, NOTES_MAX, NOTES_TOTAL
 
 
@@ -70,4 +68,21 @@ def notes_block(names):
         total += len(body)
         parts.append("<NOTES name=\"%s\">\n%s\n</NOTES>" % (n, body))
     return "\n".join(parts)
+
+
+def notes_call(a):
+    act, name = a.get("action"), a.get("name")
+    if act == "list":
+        ls = notes_list()
+        return "\n".join("%s: %d notes" % x for x in ls) or "no notes yet"
+    if not name:
+        raise ValueError("name is required")
+    if act == "add":
+        notes_add(name, a.get("text", ""))
+    elif act == "remove":
+        notes_remove(name, a.get("number", 0))
+    elif act != "read":
+        raise ValueError("action must be list, read, add or remove")
+    lines = notes_lines(name)
+    return "\n".join("%d. %s" % (i, l) for i, l in enumerate(lines, 1)) or "notes '%s' is empty" % name
 

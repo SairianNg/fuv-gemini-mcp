@@ -1,8 +1,4 @@
 """The prompt text Gemini sees at the top of every job step."""
-import json, os, subprocess, sys, urllib.error, urllib.request
-import re as _re, time as _time, uuid as _uuid
-import shutil as _shutil
-from pathlib import Path as _Path
 from .config import MAX_WRITE_LINES
 
 

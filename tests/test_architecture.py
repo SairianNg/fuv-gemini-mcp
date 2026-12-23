@@ -8,8 +8,8 @@ from fuv_gemini.skills import SKILLS
 
 # A module imports from its own layer or the ones before it, never from a later one.
 LAYERS = (
-    ("base", "config parse jobspec ocfg vision apply"),
-    ("local", "auth rules notes snapshot"),
+    ("base", "config parse jobspec ocfg"),
+    ("local", "auth rules notes snapshot apply vision"),
     ("gemini", "transport"),
     ("job parts", "checks context skills tools pictures"),
     ("job", "loop"),
@@ -46,17 +46,48 @@ def imports(path, inside):
     return out
 
 
-graph = {}
+def stdlib_imports(path):
+    """Full dotted names of external/stdlib modules imported by a file."""
+    out = set()
+    for n in ast.walk(ast.parse(read(path))):
+        if isinstance(n, ast.Import):
+            out |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and not n.level and n.module:
+            out.add(n.module)
+            out |= {"%s.%s" % (n.module, a.name) for a in n.names}
+    return out
+
+
+graph, ext_graph = {}, {}
 for path in glob.glob(os.path.join(ROOT, "fuv_gemini", "**", "*.py"), recursive=True):
     rel = os.path.relpath(path, os.path.join(ROOT, "fuv_gemini")).replace(os.sep, "/")
     if rel in ("__init__.py", "__main__.py"):
         continue
     name = rel.split("/")[0].replace(".py", "")
-    graph.setdefault(name, set()).update(imports(os.path.join("fuv_gemini", rel), "/" in rel) - {name})
+    full_rel = os.path.join("fuv_gemini", rel)
+    graph.setdefault(name, set()).update(imports(full_rel, "/" in rel) - {name})
+    ext_graph.setdefault(name, set()).update(stdlib_imports(full_rel))
 
 ok(set(graph) == set(WHERE), "every module has a layer %s" % (sorted(set(graph) ^ set(WHERE)) or ""))
 up = ["%s imports %s" % (m, d) for m, ds in sorted(graph.items()) for d in sorted(ds) if WHERE.get(d, 99) > WHERE.get(m, 99)]
 ok(not up, "no module imports from a later layer %s" % (up or ""))
+
+# Architectural invariants (negative rules: what must stay absent)
+BASE_FORBIDDEN = {"subprocess", "urllib", "http", "socket"}
+base_bad = ["%s imports %s" % (m, s) for m in sorted(LAYERS[0][1].split())
+            for s in sorted(ext_graph.get(m, ())) if s.split(".")[0] in BASE_FORBIDDEN]
+ok(not base_bad, "base layer has no subprocess or network imports %s" % (base_bad or ""))
+
+HTTP_CLIENT_ALLOWED = {"transport", "doctor"}
+http_bad = ["%s imports %s" % (m, s) for m, ss in sorted(ext_graph.items()) if m not in HTTP_CLIENT_ALLOWED
+            for s in sorted(ss) if s in ("urllib.request", "http.client") or s.startswith(("urllib.request.", "http.client."))]
+ok(not http_bad, "only transport (and doctor health check) makes HTTP requests %s" % (http_bad or ""))
+
+ok(graph.get("mcp") == {"mcp_tools"}, "mcp.py only imports mcp_tools %s" % (sorted(graph.get("mcp", ())) or ""))
+ok("mcp_tools" not in graph.get("cli", set()), "cli.py does not import mcp_tools")
+non_cli_ways_in = [m for m in LAYERS[-1][1].split() if m != "cli"]
+back_to_cli = [m for m in non_cli_ways_in if "cli" in graph.get(m, set())]
+ok(not back_to_cli, "other adapters do not import cli %s" % (back_to_cli or ""))
 
 
 def cycle(m, trail=()):

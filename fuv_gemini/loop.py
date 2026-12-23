@@ -1,5 +1,5 @@
 """The agent loop: one Gemini query per step, guards (stuck, spinning, checks), final answer."""
-import functools, json, os, subprocess, sys, urllib.error, urllib.request
+import functools, json, os, sys
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path

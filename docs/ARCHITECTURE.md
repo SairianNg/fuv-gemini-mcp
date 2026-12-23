@@ -17,13 +17,24 @@ A module imports from its own layer or an earlier one, never from a later one, a
 
 | Layer | Modules | Job |
 |---|---|---|
-| 1 base | `config` `parse` `jobspec` `ocfg` `vision` `apply` | settings and pure helpers; import only each other |
-| 2 local | `auth` `rules` `notes` `snapshot` | sign-in, prompt text, notes files, the throwaway copy |
+| 1 base | `config` `parse` `jobspec` `ocfg` | settings and pure helpers; no subprocesses or network, import only each other |
+| 2 local | `auth` `rules` `notes` `snapshot` `apply` `vision` | sign-in, prompt text, notes files, throwaway copies, git apply, local image encoding |
 | 3 gemini | `transport` | the only module that sends requests to Gemini |
 | 4 job parts | `checks` `context` `skills` `tools` `pictures` | what a job is built from |
 | 5 job | `loop` | one agent job, start to finish |
 | 6 ways to run it | `batch` `jobs` `repl` `serve` | many jobs, background jobs, chat, the OpenCode server |
 | 7 ways in | `doctor` `mcp_tools` `mcp` `cli` | what a person or an editor talks to |
+
+## Invariants (checked by `tests/test_architecture.py`)
+
+What is deliberately **absent** from each part of the code:
+
+- **Pure base (Layer 1):** `config`, `parse`, `jobspec`, and `ocfg` never import `subprocess`, `urllib`, `http`, or `socket`.
+- **One outbound HTTP seam:** only `transport` sends requests to Gemini (only `transport` and `doctor`'s read-only health check may import `urllib.request` or `http.client`).
+- **Protocol knows no tools:** `mcp.py` only imports `mcp_tools`; it never imports `transport`, `loop`, `jobs`, or `notes`.
+- **Isolated adapters:** `cli` never imports `mcp_tools` (shared logic like `notes_call` lives in a lower layer); `doctor`, `mcp`, and `mcp_tools` never import `cli`.
+- **Living spec:** `SPEC.md` matches every registered MCP tool, every tool input, and every job skill.
+- **No new copied code:** `KNOWN_COPIES` in `tests/test_architecture.py` can only go down.
 
 ## Where a change goes
 

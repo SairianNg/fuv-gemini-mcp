@@ -1,5 +1,5 @@
 """Sign-in: the gcloud token, automatic sign-in when it has expired, and the 10 h renew/warning."""
-import json, os, subprocess, sys, urllib.error, urllib.request
+import json, os, subprocess, sys
 import re as _re, threading as _threading, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path

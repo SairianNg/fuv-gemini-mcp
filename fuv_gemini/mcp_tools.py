@@ -7,7 +7,7 @@ becomes an error result. mcp.py does the talking and knows no tool by name.
 import json
 from .jobs import job_status, start_job
 from .jobspec import FIELDS
-from .notes import notes_add, notes_lines, notes_list, notes_remove
+from .notes import notes_call
 from .transport import ask
 
 TOOLS = {}   # name -> (schema, function, lane)
@@ -106,23 +106,6 @@ NOTES_TOOL = {
         "number": {"type": "integer", "description": "for remove: the note's number from read"},
     }, "required": ["action"]},
 }
-
-
-def notes_call(a):
-    act, name = a.get("action"), a.get("name")
-    if act == "list":
-        ls = notes_list()
-        return "\n".join("%s: %d notes" % x for x in ls) or "no notes yet"
-    if not name:
-        raise ValueError("name is required")
-    if act == "add":
-        notes_add(name, a.get("text", ""))
-    elif act == "remove":
-        notes_remove(name, a.get("number", 0))
-    elif act != "read":
-        raise ValueError("action must be list, read, add or remove")
-    lines = notes_lines(name)
-    return "\n".join("%d. %s" % (i, l) for i, l in enumerate(lines, 1)) or "notes '%s' is empty" % name
 
 
 @tool(TOOL, lane="ask")      # one question at a time on the FUV seat
