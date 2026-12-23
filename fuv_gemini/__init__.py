@@ -4,7 +4,7 @@ Uses your FUV Microsoft sign-in through gcloud (workforce identity), so it runs 
 your own Gemini Enterprise licence. Sign in once with:
   fuv-gemini login
 
-Terminal:  fuv-gemini "question"            new chat
+Terminal:  fuv-gemini [ask] "question"      new chat (use ask for a single word or a phrase starting with a command)
            fuv-gemini -c "follow-up"         continue the last chat
            fuv-gemini --web "question"       also search the web
            fuv-gemini -m argon "question"     pick a model (default neon)
@@ -14,7 +14,7 @@ Batch:     fuv-gemini batch JOBS.jsonl [--parallel 2] [--out DIR]   (one {"id","
 Research:  fuv-gemini agent --web --dir DIR "task"   (adds a web_search tool; sources listed)
 Write:     fuv-gemini agent --write --dir DIR "task"   (edits a throwaway copy; prints snapshot + diff)
 Apply:     fuv-gemini apply SNAPSHOT_ID [--dir DIR]    (apply a write job's snapshot to your real files)
-Clean:     fuv-gemini clean [SNAPSHOT_ID|--all]
+Clean:     fuv-gemini clean [SNAPSHOT_ID|--all]        (no argument lists copies and asks first)
 Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 40] "task"   (read-only)
            the folder is opened whole up front when it fits, else read as needed; --no-pack or --pack PATH
            to choose. Up to 4 reads per step; --one-read for one.
