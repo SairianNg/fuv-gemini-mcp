@@ -1,8 +1,6 @@
 """Reading Gemini's JSON reply into one action, and hiding email addresses in text."""
-import json, os, subprocess, sys, urllib.error, urllib.request
-import re as _re, time as _time, uuid as _uuid
-import shutil as _shutil
-from pathlib import Path as _Path
+import json
+import re as _re
 from .config import EMAIL
 
 

@@ -28,7 +28,7 @@ from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL
 from .auth import login_warning, token
 from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _resolve, ask, list_models, look
 from .rules import AGENT_RULES, CHECK_RULES, MULTI_RULES, NOTES_RULES, WEB_RULES, WRITE_RULES
-from .notes import _notes_path, notes_add, notes_block, notes_lines, notes_list, notes_names, notes_read, notes_remove, notes_write
+from .notes import _notes_path, notes_add, notes_block, notes_call, notes_lines, notes_list, notes_names, notes_read, notes_remove, notes_write
 from .tools import _Tools
 from .snapshot import _git, snap_clean, snap_diff, snapshot
 from .parse import _parse, _red
@@ -38,7 +38,7 @@ from .jobspec import FIELDS, job_spec, touch_refused
 from .loop import _pad_text, _pad_update, _preload_args, agent
 from .batch import batch
 from .jobs import _JOBS, _job_file, job_status, start_job
-from .mcp_tools import AGENT_TOOL, NOTES_TOOL, RESULT_TOOL, TOOL, TOOLS, notes_call
+from .mcp_tools import AGENT_TOOL, NOTES_TOOL, RESULT_TOOL, TOOL, TOOLS
 from .mcp import mcp
 from .apply import apply_diff, diff_of
 from .repl import chat

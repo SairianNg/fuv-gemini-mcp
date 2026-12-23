@@ -1,5 +1,5 @@
 """The terminal command fuv-gemini."""
-import difflib, json, os, subprocess, sys, urllib.error, urllib.request
+import difflib, json, os, subprocess, sys, urllib.error
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -15,7 +15,7 @@ from .auth import renew_if_old
 from .doctor import doctor
 from .batch import batch
 from .mcp import mcp
-from .mcp_tools import notes_call
+from .notes import notes_call
 from .repl import chat
 
 
