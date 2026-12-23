@@ -1,11 +1,11 @@
 """The terminal command fuv-gemini."""
-import json, os, subprocess, sys, urllib.error, urllib.request
+import difflib, json, os, subprocess, sys, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, SNAPS, STATE, carbon_note
 from .transport import ask, list_models
-from .snapshot import snap_clean
+from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
 from .serve import PORT, serve
@@ -147,34 +147,81 @@ def _agent_cmd(args):
     return
 
 
+COMMANDS = ("ask", "chat", "agent", "batch", "serve", "login", "doctor", "setup", "clean", "apply", "notes", "help")
+
+
+def _usage_hint(usage, raw_args):
+    if any(not a.startswith("-") for a in raw_args[1:]):
+        return '%s\nTo ask Gemini a question, use: fuv-gemini ask "%s"' % (usage, " ".join(raw_args))
+    return usage
+
+
+def _clean_cmd(args, raw_args):
+    if not args:
+        names = snap_list()
+        if not names:
+            print("no saved copies")
+            return
+        print("Saved copies (%d):\n  %s" % (len(names), "\n  ".join(names)))
+        try:
+            ans = input("Remove all %d copies? [y/N] " % len(names)).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            ans = ""
+        if ans == "y":
+            for n in names:
+                snap_clean(n)
+        else:
+            print("nothing removed")
+        return
+    if len(args) > 1:
+        sys.exit(_usage_hint("usage: fuv-gemini clean [SNAPSHOT_ID|--all]", raw_args))
+    if args[0] == "--all":
+        snap_clean("--all")
+        return
+    if not snap_clean(args[0]):
+        sys.exit("fuv-gemini clean: snapshot not found: %s" % args[0])
+
+
 def main():
     args = sys.argv[1:]
+    raw_args = list(args)
     if not args and sys.stdin.isatty():
         return chat()
-    if args[:1] == ["chat"]:
+    cmd = args[0].lower() if args else ""
+    if cmd == "help":
+        print(sys.modules[__package__].__doc__)
+        return
+    if cmd == "chat":
         args.pop(0)
         folder, write, model = ".", False, None
+        usage = "usage: fuv-gemini chat [--dir DIR] [--write] [-m MODEL]"
         while args and args[0].startswith("-"):
             f = args.pop(0)
-            if f == "--dir":
+            if f == "--dir" and args:
                 folder = args.pop(0)
             elif f == "--write":
                 write = True
-            elif f in ("-m", "--model"):
+            elif f in ("-m", "--model") and args:
                 model = args.pop(0)
             else:
-                print("usage: fuv-gemini chat [--dir DIR] [--write] [-m MODEL]", file=sys.stderr)
-                return
+                sys.exit(usage)
+        if args:
+            sys.exit(_usage_hint(usage, raw_args))
         return chat(folder=folder, write=write, model=model)
     if args[:1] == ["--mcp"]:
         return mcp()
-    if args[:1] == ["setup"]:
+    if cmd == "setup":
+        if len(args) > 2:
+            sys.exit(_usage_hint("usage: fuv-gemini setup [PATH]", raw_args))
         sys.exit(setup(args[1] if len(args) > 1 else "fuv-settings.json"))
-    if args[:1] == ["login"]:
-        if args[1:] not in ([], ["--phone"]):
-            sys.exit("usage: fuv-gemini login [--phone]   (--phone: open a link on your phone, paste the code back)")
-        sys.exit(login(phone=args[1:] == ["--phone"]))
-    if args[:1] == ["doctor"]:
+    if cmd in ("login", "signin") or (cmd == "log" and len(args) >= 2 and args[1].lower() == "in"):
+        rest = args[2:] if cmd == "log" else args[1:]
+        if rest not in ([], ["--phone"]):
+            usage = "usage: fuv-gemini login [--phone]   (--phone: open a link on your phone, paste the code back)"
+            sys.exit(_usage_hint(usage, raw_args) if any(not a.startswith("-") for a in rest) else usage)
+        sys.exit(login(phone=rest == ["--phone"]))
+    if cmd == "doctor":
         args.pop(0)
         port = PORT
         if args[:1] == ["--port"] and len(args) == 2:
@@ -183,13 +230,14 @@ def main():
             except ValueError:
                 sys.exit("usage: fuv-gemini doctor [--port %d]" % PORT)
         elif args:
-            sys.exit("usage: fuv-gemini doctor [--port %d]" % PORT)
+            sys.exit(_usage_hint("usage: fuv-gemini doctor [--port %d]" % PORT, raw_args))
         sys.exit(doctor(port))
-    if args[:1] == ["clean"]:
-        return snap_clean(args[1] if len(args) > 1 else "--all")
-    if args[:1] == ["apply"]:
+    if cmd == "clean":
+        return _clean_cmd(args[1:], raw_args)
+    if cmd == "apply":
         args.pop(0)
         folder, snap_arg = ".", None
+        usage = "usage: fuv-gemini apply SNAPSHOT_ID [--dir DIR]"
         while args:
             f = args.pop(0)
             if f == "--dir" and args:
@@ -197,15 +245,12 @@ def main():
             elif not f.startswith("-") and snap_arg is None:
                 snap_arg = f
             else:
-                print("usage: fuv-gemini apply SNAPSHOT_ID [--dir DIR]", file=sys.stderr)
-                return
+                sys.exit(_usage_hint(usage, raw_args))
         if not snap_arg:
-            print("usage: fuv-gemini apply SNAPSHOT_ID [--dir DIR]", file=sys.stderr)
-            return
-        snap = _Path(snap_arg) if (os.path.isabs(snap_arg) or os.path.isdir(snap_arg)) else _Path(SNAPS) / os.path.basename(snap_arg)
-        if not snap.is_dir():
-            print("fuv-gemini apply: snapshot not found: %s" % snap, file=sys.stderr)
-            sys.exit(1)
+            sys.exit(usage)
+        snap = snap_path(snap_arg, allow_abs=True)
+        if not snap:
+            sys.exit("fuv-gemini apply: snapshot not found: %s" % snap_arg)
         diff = diff_of(snap)
         if not diff.strip():
             print("nothing to apply")
@@ -226,7 +271,7 @@ def main():
         else:
             print("not applied; the changes stay in %s" % snap)
         return
-    if args[:1] == ["notes"]:
+    if cmd == "notes":
         # fuv-gemini notes | notes NAME | notes NAME add "fact" | notes NAME rm N
         a = {"action": "list"} if len(args) == 1 else {"action": "read", "name": args[1]}
         if len(args) > 2:
@@ -234,7 +279,7 @@ def main():
             a.update(text=" ".join(args[3:])) if a["action"] == "add" else a.update(number=int(args[3]))
         print(notes_call(a))
         return
-    if args[:1] == ["batch"]:
+    if cmd == "batch":
         args.pop(0)
         par, out = 2, None
         while args and args[0].startswith("-"):
@@ -248,7 +293,7 @@ def main():
             print("%-12s %-9s %3s turns %4ss" % (s["id"], s["result"], s["turns"], s["seconds"]))
         print("results: " + d)
         return
-    if args[:1] == ["agent"]:
+    if cmd == "agent":
         try:
             return _agent_cmd(args[1:])
         except KeyboardInterrupt:
@@ -257,7 +302,7 @@ def main():
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini agent: %s" % (" ".join(str(e).split()) or type(e).__name__))
-    if args[:1] == ["serve"]:
+    if cmd == "serve":
         args.pop(0)
         port = PORT
         try:
@@ -270,16 +315,22 @@ def main():
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini serve: %s" % (" ".join(str(e).split()) or type(e).__name__))
-    web = cont = False
+    explicit_ask = cmd == "ask"
+    if explicit_ask:
+        args.pop(0)
+    web = cont = has_ask_flag = False
     model = None
     while args and args[0].startswith("-"):
         f = args.pop(0)
         if f == "--web":
-            web = True
+            web = has_ask_flag = True
         elif f in ("-c", "--continue"):
-            cont = True
+            cont = has_ask_flag = True
         elif f in ("-m", "--model"):
+            if not args:
+                sys.exit("fuv-gemini: %s needs a value" % f)
             model = args.pop(0)
+            has_ask_flag = True
         elif f == "--models":
             try:
                 return list_models()
@@ -297,6 +348,14 @@ def main():
         else:
             print(sys.modules[__package__].__doc__)
             return
+    if not explicit_ask and not has_ask_flag and len(args) == 1 and len(args[0].split()) == 1:
+        word = args[0]
+        guess = difflib.get_close_matches(word.lower(), COMMANDS, n=1, cutoff=0.6)
+        hint = " Did you mean %s?" % guess[0] if guess else ""
+        sys.exit('Unknown command "%s".%s To ask Gemini, use: fuv-gemini ask "%s"' % (word, hint, word))
+    if not args and sys.stdin.isatty():
+        print(sys.modules[__package__].__doc__)
+        return
     q = " ".join(args) if args else sys.stdin.read()
     if not q.strip():
         print(sys.modules[__package__].__doc__)

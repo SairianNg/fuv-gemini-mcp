@@ -39,7 +39,7 @@ fuv-gemini apply SNAPSHOT_ID --dir my-project            # use them
 fuv-gemini clean SNAPSHOT_ID                             # delete this copy when you're done
 ```
 
-> **`fuv-gemini clean` without an id deletes every copy**, including ones you haven't applied and ones a running job is using.
+> **`fuv-gemini clean` without an id lists every copy and asks before deleting**; use `fuv-gemini clean --all` in scripts to delete them without asking.
 
 From Claude Code or Codex, ask your agent to give Gemini a job. It uses `gemini_agent` to start one and
 `gemini_agent_result` to read the progress and the result.

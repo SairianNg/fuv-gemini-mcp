@@ -58,16 +58,65 @@ def snap_diff(snap):
     return _git(snap, "diff", "--cached", "--stat"), _git(snap, "diff", "--cached")
 
 
+def snap_list():
+    """Sorted names of existing throwaway copies in SNAPS."""
+    root = _Path(SNAPS)
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir() if p.is_dir())
+
+
+def snap_path(snap_id, allow_abs=False):
+    """Resolve a snapshot id to its directory inside SNAPS, or None if invalid or missing.
+
+    Never accepts '.', '..' or anything outside SNAPS."""
+    if not snap_id or snap_id in (".", ".."):
+        return None
+    root = _Path(SNAPS)
+    if not root.is_dir():
+        return None
+    root_res = root.resolve()
+    if os.path.isabs(snap_id):
+        if not allow_abs:
+            return None
+        cand = _Path(snap_id)
+    else:
+        if "/" in snap_id or "\\" in snap_id or os.path.basename(snap_id) != snap_id:
+            return None
+        cand = root / snap_id
+    try:
+        res = cand.resolve()
+    except (OSError, RuntimeError):
+        return None
+    if res.parent != root_res or not res.is_dir():
+        return None
+    return res
+
+
+def _rmtree(d):
+    if os.name == "nt":   # git's object files are read-only, and Windows won't delete those
+        for top, _, files in os.walk(d):
+            for f in files:
+                os.chmod(os.path.join(top, f), 0o600)
+    _shutil.rmtree(d)
+
+
 def snap_clean(which):
-    import shutil
-    names = os.listdir(SNAPS) if which == "--all" and os.path.isdir(SNAPS) else [which]
-    for n in names:
-        d = _Path(SNAPS) / os.path.basename(n)
-        if d.is_dir():
-            if os.name == "nt":   # git's object files are read-only, and Windows won't delete those
-                for top, _, files in os.walk(d):
-                    for f in files:
-                        os.chmod(os.path.join(top, f), 0o600)
-            shutil.rmtree(d)
-            print("removed", d)
+    if which == "--all":
+        names = snap_list()
+        if not names:
+            print("no saved copies")
+            return True
+        for n in names:
+            d = snap_path(n)
+            if d:
+                _rmtree(d)
+                print("removed", d)
+        return True
+    d = snap_path(which)
+    if not d:
+        return False
+    _rmtree(d)
+    print("removed", d)
+    return True
 
