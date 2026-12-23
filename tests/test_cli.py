@@ -48,7 +48,8 @@ def run_cli(argv, stdin_text="", isatty=False, inputs=None, ask_fn=None, login_f
     def _fake_input(prompt=""):
         print(prompt, end="")
         try:
-            return next(in_iter)
+            val = next(in_iter)
+            return val() if callable(val) else val
         except StopIteration:
             raise EOFError()
 
@@ -188,15 +189,35 @@ try:
        and os.path.isdir(os.path.join(snaps_dir, "copy-b")),
        "clean copy-a removes only copy-a")
 
-    # clean alone with 'y' removes remaining copies
-    r = run_cli(["clean"], inputs=["y"])
-    ok(r["code"] == 0 and not os.path.exists(os.path.join(snaps_dir, "copy-b")),
-       "clean alone with y removes remaining copies")
+    # clean alone with 'y' removes only the copies listed before confirmation
+    late_copy = os.path.join(snaps_dir, "copy-late")
+    def _add_late_and_confirm():
+        os.makedirs(late_copy)
+        return "y"
+    r = run_cli(["clean"], inputs=[_add_late_and_confirm])
+    ok(r["code"] == 0 and not os.path.exists(os.path.join(snaps_dir, "copy-b"))
+       and os.path.isdir(late_copy),
+       "clean alone with y removes listed copies and keeps copies created during prompt")
 
-    # clean --all removes without prompting
+    # snap_path handles RuntimeError (e.g. symlink loops on Python 3.9-3.12) without traceback
+    _old_path = snap_mod._Path
+    class _LoopPath(_old_path):
+        def resolve(self, strict=False):
+            if self.name == "loop-snap":
+                raise RuntimeError("Symlink loop from %s" % self)
+            return super().resolve(strict=strict)
+    try:
+        snap_mod._Path = _LoopPath
+        r = run_cli(["clean", "loop-snap"])
+        ok(r["code"] != 0 and "not found" in r["exit"], "clean handles symlink loop RuntimeError cleanly")
+    finally:
+        snap_mod._Path = _old_path
+
+    # clean --all removes without prompting (including late_copy)
     os.makedirs(os.path.join(snaps_dir, "copy-c"))
     r = run_cli(["clean", "--all"])
-    ok(r["code"] == 0 and not os.path.exists(os.path.join(snaps_dir, "copy-c")),
+    ok(r["code"] == 0 and not os.path.exists(os.path.join(snaps_dir, "copy-c"))
+       and not os.path.exists(late_copy),
        "clean --all removes without asking")
 finally:
     snap_mod.SNAPS = old_snaps

@@ -86,7 +86,7 @@ def snap_path(snap_id, allow_abs=False):
         cand = root / snap_id
     try:
         res = cand.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if res.parent != root_res or not res.is_dir():
         return None

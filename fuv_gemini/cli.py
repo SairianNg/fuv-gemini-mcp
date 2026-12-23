@@ -169,7 +169,8 @@ def _clean_cmd(args, raw_args):
             print()
             ans = ""
         if ans == "y":
-            snap_clean("--all")
+            for n in names:
+                snap_clean(n)
         else:
             print("nothing removed")
         return
