@@ -19,7 +19,7 @@ Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 40] "task"   (read-
            the folder is opened whole up front when it fits, else read as needed; --no-pack or --pack PATH
            to choose. Up to 4 reads per step; --one-read for one.
 Serve:     fuv-gemini serve [--port 8799]    local model server for OpenCode (neon, carbon, argon, hydrogen)
-Login:     fuv-gemini login                  sign in to your FUV account in the browser
+Login:     fuv-gemini login [--remote]       sign in in the browser (or --remote/--ssh to paste a code)
 Doctor:    fuv-gemini doctor [--port 8799]   check settings, sign-in, Google, serve and editor configs
 MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
 """

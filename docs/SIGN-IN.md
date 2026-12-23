@@ -7,27 +7,16 @@ The sign-in lasts about 12 hours. After that, fuv-gemini opens it again when it 
 Over SSH, or in Zed connected to another machine, the browser opens on **that** computer, where you can't see it. Use:
 
 ```bash
-fuv-gemini login --phone
+fuv-gemini login --remote
 ```
 
-Open the link on any device, sign in, and paste the code into the terminal.
+(`--ssh` and `--phone` do the same thing.) Open the link on any device, sign in, and paste the code into the terminal.
 
-## It hangs and prints nothing
+## It says another sign-in is already running
 
-Another sign-in is probably still waiting, for example one started by `fuv-gemini serve`. That can take 5 minutes
-([#13](https://github.com/SairianNg/fuv-gemini-mcp/issues/13)). Press Ctrl+C and sign in directly:
-
-```bash
-# Linux, macOS
-gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json --no-launch-browser
-```
-
-```powershell
-# Windows (PowerShell)
-gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json" --no-launch-browser
-```
-
-Without `--no-launch-browser`, the same command opens your browser instead.
+Another process (for example `fuv-gemini serve`) is waiting for a browser sign-in, which can take up to 5 minutes. You
+can wait for it to finish, or press Ctrl+C and run `fuv-gemini login --remote`, which skips the wait and prints a link
+straight away.
 
 ## It opens in the wrong browser
 
