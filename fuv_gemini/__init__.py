@@ -10,18 +10,21 @@ Terminal:  fuv-gemini [ask] "question"      new chat (use ask for a single word 
            fuv-gemini -m argon "question"     pick a model (default neon)
            fuv-gemini --models                list the models FUV has switched on
 Chat:      fuv-gemini [chat [--dir DIR] [--write] [-m MODEL]]   interactive agent chat
-Batch:     fuv-gemini batch JOBS.jsonl [--parallel 2] [--out DIR]   (one {"id","task","dir"} per line)
+Batch:     fuv-gemini batch [--parallel 2] [--out DIR] JOBS.jsonl   (one {"id","task","dir"} per line)
 Research:  fuv-gemini agent --web --dir DIR "task"   (adds a web_search tool; sources listed)
 Write:     fuv-gemini agent --write --dir DIR "task"   (edits a throwaway copy; prints snapshot + diff)
 Apply:     fuv-gemini apply SNAPSHOT_ID [--dir DIR]    (apply a write job's snapshot to your real files)
 Clean:     fuv-gemini clean [SNAPSHOT_ID|--all]        (no argument lists copies and asks first)
+Notes:     fuv-gemini notes [NAME [add "fact"|rm N]]   manage short checked facts for jobs
 Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 40] "task"   (read-only)
            the folder is opened whole up front when it fits, else read as needed; --no-pack or --pack PATH
            to choose. Up to 4 reads per step; --one-read for one.
 Serve:     fuv-gemini serve [--port 8799]    local model server for OpenCode (neon, carbon, argon, hydrogen)
 Stats:     fuv-gemini stats [--days 7]       daily and weekly Gemini request and retry counts
+Setup:     fuv-gemini setup [PATH]           save FUV ids from fuv-settings.json
 Login:     fuv-gemini login [--remote]       sign in in the browser (or --remote/--ssh to paste a code)
 Doctor:    fuv-gemini doctor [--port 8799]   check settings, sign-in, Google, serve and editor configs
+Help:      fuv-gemini help                   show this usage summary
 MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
 """
 from . import config, auth, stats, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, jobs, mcp_tools, mcp, apply, repl, vision, pictures, serve, doctor, cli

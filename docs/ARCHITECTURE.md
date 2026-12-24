@@ -34,11 +34,14 @@ What is deliberately **absent** from each part of the code:
 - **Protocol knows no tools:** `mcp.py` only imports `mcp_tools`; it never imports `transport`, `loop`, `jobs`, or `notes`.
 - **Isolated adapters:** `cli` never imports `mcp_tools` (shared logic like `notes_call` lives in a lower layer); `doctor`, `mcp`, and `mcp_tools` never import `cli`.
 - **Living spec:** `SPEC.md` matches every registered MCP tool, every tool input, and every job skill.
+- **Documented CLI:** every command in `cli.COMMANDS` appears in `fuv_gemini/__init__.py` (`--help`) and in `README.md` or one of its `docs/` guides.
 - **No new copied code:** `KNOWN_COPIES` in `tests/test_architecture.py` can only go down.
 
 ## Where a change goes
 
 | To add or change | Do it in |
+|---|---|
+| a CLI command | `cli.py` (including `COMMANDS`), `fuv_gemini/__init__.py`, and `README.md` or a guide in `docs/` |
 |---|---|
 | an MCP tool | a schema and a function under `@tool` in `mcp_tools.py`, and its row in SPEC.md |
 | something Gemini can call in a job | a file in `skills/` with `@skill`, an import in `skills/__init__.py`, SPEC.md |

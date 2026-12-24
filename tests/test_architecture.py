@@ -3,6 +3,7 @@ import ast, collections, glob, os, re, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import fuv_gemini  # noqa: F401
+from fuv_gemini.cli import COMMANDS
 from fuv_gemini.mcp_tools import TOOLS
 from fuv_gemini.skills import SKILLS
 
@@ -141,6 +142,15 @@ for name, (schema, _fn, _lane) in TOOLS.items():
     ok(not odd, "SPEC.md lists every input of %s %s" % (name, odd or ""))
 commands = set(re.findall(r"`(\w+)`", "".join(re.findall(r"^\|([^|]*)\|", spec.split("## What Gemini can do inside a job")[1].split("\n### ")[0], re.M))))
 ok(commands == set(SKILLS), "SPEC.md lists everything Gemini can do in a job %s" % (sorted(commands ^ set(SKILLS)) or ""))
+
+# Every CLI command in cli.COMMANDS must be documented in --help and in README.md or a user guide.
+help_text = fuv_gemini.__doc__ or ""
+missing_help = [c for c in COMMANDS if not re.search(r"fuv-gemini\s+(?:\[)?" + re.escape(c) + r"\b", help_text)]
+ok(not missing_help, "fuv_gemini/__init__.py lists every CLI command %s" % (missing_help or ""))
+
+user_docs = "\n".join(read(*p) for p in (("README.md",), ("docs", "JOBS.md"), ("docs", "OPENCODE.md"), ("docs", "SIGN-IN.md")))
+missing_docs = [c for c in COMMANDS if not re.search(r"fuv-gemini\s+(?:\[)?" + re.escape(c) + r"\b", user_docs)]
+ok(not missing_docs, "README.md or docs/ guides document every CLI command %s" % (missing_docs or ""))
 
 if fails:
     print("FAILED: %d" % len(fails)); sys.exit(1)
