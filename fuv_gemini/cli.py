@@ -9,6 +9,7 @@ from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
 from .serve import PORT, serve
+from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from . import auth as _auth
 from .auth import renew_if_old
@@ -147,7 +148,7 @@ def _agent_cmd(args):
     return
 
 
-COMMANDS = ("ask", "chat", "agent", "batch", "serve", "login", "doctor", "setup", "clean", "apply", "notes", "help")
+COMMANDS = ("ask", "chat", "agent", "batch", "serve", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
 
 
 def _usage_hint(usage, raw_args):
@@ -316,6 +317,21 @@ def main():
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini serve: %s" % (" ".join(str(e).split()) or type(e).__name__))
+    if cmd == "stats":
+        args.pop(0)
+        days = 7
+        usage = "usage: fuv-gemini stats [--days N]"
+        if args[:1] == ["--days"] and len(args) == 2:
+            try:
+                days = int(args[1])
+                if days < 1:
+                    raise ValueError()
+            except ValueError:
+                sys.exit(usage)
+        elif args:
+            sys.exit(_usage_hint(usage, raw_args))
+        print(format_stats(days=days))
+        return
     explicit_ask = cmd == "ask"
     if explicit_ask:
         args.pop(0)

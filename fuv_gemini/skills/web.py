@@ -10,9 +10,10 @@ def web_search(job, a):
     q = str(a.get("query", "")).strip()[:500]
     if not q:
         return {"error": "give a query"}
-    text, _s, memory, srcs, segs = transport._assist_raw(
-        "Search the web and answer factually in at most 250 words. Say when sources disagree "
-        "or when you found nothing reliable. Question: " + q, job.model, web=True)
+    with transport.request_context(caller="web_search"):
+        text, _s, memory, srcs, segs = transport._assist_raw(
+            "Search the web and answer factually in at most 250 words. Say when sources disagree "
+            "or when you found nothing reliable. Question: " + q, job.model, web=True)
     if memory:
         return {"error": "a saved memory was attached; turn off Reference saved memories"}
     for s in srcs:

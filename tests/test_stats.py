@@ -1,0 +1,262 @@
+"""Offline tests for request logging, serve-step logging, privacy, and `fuv-gemini stats` (issue #18)."""
+import contextlib, http.client, io, json, os, shutil, socket, sys, tempfile, threading, time, urllib.error
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from fuv_gemini import auth, cli, config, serve as S, stats, transport
+
+fails = []
+
+
+def ok(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def _reply_chunk(text, state="SUCCEEDED"):
+    return [{"answer": {"state": state, "replies": [{"groundedContent": {"content": {"text": text}}}]}}]
+
+
+tmp = tempfile.mkdtemp(prefix="fuv-stats-test-")
+log_path = os.path.join(tmp, "requests.jsonl")
+orig_log = config.REQUESTS_LOG
+orig_max_bytes = config.REQUESTS_LOG_MAX_BYTES
+orig_url = transport.URL
+orig_urlopen = transport._urlopen_auth
+orig_open = transport._open
+orig_sleep = transport._time.sleep
+orig_token = auth.token
+orig_clear = auth.clear_token
+orig_keepalive = S.KEEPALIVE
+orig_look_env = os.environ.get("FUV_GEMINI_LOOK")
+
+srv = None
+try:
+    config.REQUESTS_LOG = log_path
+    transport.URL = "https://example.invalid/v1/assistants/default:streamAssist"
+    transport._time.sleep = lambda _s: None
+    os.environ["FUV_GEMINI_LOOK"] = "0"
+    S.KEEPALIVE = 0.05
+
+    queue = []
+
+    def fake_urlopen(url, timeout, read, data=None, method=None, headers=None):
+        item = queue.pop(0)
+        if callable(item):
+            item = item()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    transport._urlopen_auth = fake_urlopen
+
+    srv = S.Server(("127.0.0.1", 0), S.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def tool(name, *req):
+        return {"type": "function", "function": {"name": name, "description": "does " + name,
+                "parameters": {"type": "object", "properties": {k: {"type": "string"} for k in req}, "required": list(req)}}}
+
+    TOOLS = [tool("shell", "command"), tool("read", "filePath")]
+    USER = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "SECRET_PROMPT_ALPHA"}]
+
+    def post(body):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        with contextlib.redirect_stdout(io.StringIO()):
+            c.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
+            r = c.getresponse()
+            raw = r.read().decode()
+        return r.status, json.loads(raw)
+
+    def reset_log():
+        if os.path.exists(log_path):
+            os.remove(log_path)
+
+    # 1. Clean serve step: 1 request, 1 step, 1 user message, 0 retries
+    reset_log()
+    queue[:] = [_reply_chunk('{"final": "SECRET_REPLY_BETA"}')]
+    st, _ = post({"model": "neon", "messages": USER, "tools": TOOLS})
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(st == 200 and s["requests"] == 1 and s["user_messages"] == 1 and s["retries_total"] == 0 and s["requests_per_user_message"] == 1.0,
+       "clean step: 1 request, 1 user message, 0 retries")
+
+    # 2. Unusable reply in serve: 2 requests, 1 retry (bad_json)
+    reset_log()
+    queue[:] = [_reply_chunk('{"tools": [{"tool": "read", "args": {"filePath": "a" bad}}]}'),
+                _reply_chunk('{"final": "ok"}')]
+    st, _ = post({"model": "neon", "messages": USER, "tools": TOOLS})
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(st == 200 and s["requests"] == 2 and s["retries_total"] == 1 and s["retries"].get("bad_json") == 1,
+       "unusable reply: 2 requests, 1 bad_json retry")
+
+    # 3. HTTP 429 in transport._assist_chunks: 2 requests, 1 retry (429)
+    reset_log()
+    err429 = urllib.error.HTTPError("https://example", 429, "Too Many Requests", {}, io.BytesIO(b"SECRET_429_BODY"))
+    queue[:] = [err429, _reply_chunk('{"final": "ok"}')]
+    st, _ = post({"model": "neon", "messages": USER, "tools": TOOLS})
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(st == 200 and s["requests"] == 2 and s["retries_total"] == 1 and s["retries"].get("429") == 1 and s["results"].get("429") == 1,
+       "429 retry: 2 requests, 1 429 retry")
+
+    # 4. Cancelled step (client disconnects mid-stream): in-flight request still counts + cancelled step logged
+    reset_log()
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_reply():
+        started.set()
+        release.wait(5)
+        return _reply_chunk('{"final": "late"}')
+
+    queue[:] = [slow_reply]
+    raw_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    payload = json.dumps({"model": "neon", "messages": USER, "tools": TOOLS, "stream": True}).encode()
+    req = ("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+           "Content-Length: %d\r\n\r\n" % len(payload)).encode() + payload
+    with contextlib.redirect_stdout(io.StringIO()):
+        raw_sock.sendall(req)
+        ok(started.wait(3), "cancelled step: worker started Gemini request")
+        raw_sock.close()
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if stats.summarize(stats.read_entries(log_path))["cancelled_steps"] >= 1:
+                break
+            time.sleep(0.05)
+        release.set()
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if stats.summarize(stats.read_entries(log_path))["requests"] >= 1:
+                break
+            time.sleep(0.05)
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(s["requests"] == 1 and s["cancelled_steps"] == 1,
+       "cancelled step: in-flight request still counted and step marked cancelled")
+
+    # 5. Locally answered title and auto-Continue: 0 Gemini requests
+    reset_log()
+    title_msgs = [{"role": "system", "content": "You name conversations"},
+                  {"role": "user", "content": "Here is the first message of the conversation:\n<message>fix bug</message>"}]
+    st1, _ = post({"model": "neon", "messages": title_msgs})
+    cont_msgs = USER + [{"role": "assistant", "content": "Done."}, {"role": "user", "content": S.AUTO_CONTINUE}]
+    st2, _ = post({"model": "neon", "messages": cont_msgs, "tools": TOOLS})
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(st1 == 200 and st2 == 200 and s["requests"] == 0 and s["user_messages"] == 0
+       and s["local_steps"].get("local_title") == 1 and s["local_steps"].get("local_continue") == 1,
+       "local title and auto-continue: 0 Gemini requests, 0 user messages")
+
+    # 6. Single-shell streak & repeated shell command (likely polling)
+    reset_log()
+    sh1 = json.dumps({"tools": [{"tool": "shell", "args": {"command": "SECRET_CMD_POLL status"}}]})
+    sh2 = json.dumps({"tools": [{"tool": "shell", "args": {"command": "SECRET_CMD_POLL status"}}]})
+    queue[:] = [_reply_chunk(sh1), _reply_chunk(sh2), _reply_chunk('{"final": "done"}')]
+    st1, _ = post({"model": "neon", "messages": USER, "tools": TOOLS})
+    hist2 = USER + [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "shell", "arguments": '{"command": "SECRET_CMD_POLL status"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "running"},
+    ]
+    st2, _ = post({"model": "neon", "messages": hist2, "tools": TOOLS})
+    hist3 = hist2 + [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "shell", "arguments": '{"command": "SECRET_CMD_POLL status"}'}}]},
+        {"role": "tool", "tool_call_id": "c2", "content": "done"},
+    ]
+    st3, _ = post({"model": "neon", "messages": hist3, "tools": TOOLS})
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(st1 == 200 and st2 == 200 and st3 == 200 and s["user_messages"] == 1 and s["requests"] == 3
+       and s["single_shell_steps"] == 2 and s["max_shell_streak"] == 2 and s["repeated_shell_steps"] == 1,
+       "shell tracking: 2 single-shell steps in a row, 1 repeated shell command")
+
+    # 7. Privacy: prompt text, replies, tool arguments, paths, raw error text, emails, FUV ids never reach log
+    raw_log = open(log_path, encoding="utf-8").read()
+    reset_log()
+    secret_user = [{"role": "user", "content": "email alice@fulbright.edu.vn path /home/secret/file.py id proj-999"}]
+    err_secret = urllib.error.HTTPError("https://example", 500, "Err", {}, io.BytesIO(b"RAW_ERR_LEAK_XYZ"))
+    queue[:] = [err_secret, _reply_chunk(json.dumps({"tools": [{"tool": "read", "args": {"filePath": "/secret/path/token.txt"}}]}))]
+    post({"model": "neon", "messages": secret_user, "tools": TOOLS})
+    raw_log += open(log_path, encoding="utf-8").read()
+    for forbidden in ("SECRET_PROMPT_ALPHA", "SECRET_REPLY_BETA", "SECRET_CMD_POLL", "SECRET_429_BODY",
+                      "alice@fulbright.edu.vn", "/home/secret/file.py", "proj-999", "RAW_ERR_LEAK_XYZ", "/secret/path/token.txt"):
+        ok(forbidden not in raw_log, "privacy: %r never reaches requests.jsonl" % forbidden)
+
+    # 8. ask() logging + 401 refresh retry logging via real _urlopen_auth
+    reset_log()
+    transport._urlopen_auth = orig_urlopen
+    auth.token = lambda: "tok-1"
+    auth.clear_token = lambda _t: None
+    calls_401 = [0]
+
+    class _FakeResp:
+        def __init__(self, obj):
+            self._b = json.dumps(obj).encode()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n=-1):
+            b, self._b = self._b, b""
+            return b
+
+    def open_401_then_ok(req, timeout=0):
+        calls_401[0] += 1
+        if calls_401[0] == 1:
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"expired"))
+        return _FakeResp(_reply_chunk("hello"))
+
+    transport._open = open_401_then_ok
+    out, _ = transport.ask("SECRET_ASK_PROMPT", model="neon")
+    s = stats.summarize(stats.read_entries(log_path))
+    raw_ask_log = open(log_path, encoding="utf-8").read()
+    ok(out == "hello" and s["requests"] == 2 and s["by_caller"].get("ask") == 2
+       and s["results"].get("401") == 1 and s["retries"].get("401") == 1 and "SECRET_ASK_PROMPT" not in raw_ask_log,
+       "ask() + 401 retry: both requests logged under caller=ask with no prompt text")
+
+    # 9. Failed log write never breaks a request
+    bad_dir = os.path.join(tmp, "not_a_file")
+    os.makedirs(bad_dir, exist_ok=True)
+    config.REQUESTS_LOG = bad_dir  # opening a directory for append raises IsADirectoryError/PermissionError
+    calls_401[0] = 1
+    out2, _ = transport.ask("hi", model="neon")
+    ok(out2 == "hello", "failed log write is ignored and never breaks a request")
+
+    # 10. Size trimming keeps the log bounded
+    config.REQUESTS_LOG = log_path
+    reset_log()
+    config.REQUESTS_LOG_MAX_BYTES = 500
+    for i in range(25):
+        stats.log_request("serve", "neon", "ok", 0.5, step="s%d" % i)
+    ok(os.path.getsize(log_path) <= 600, "log trims itself when exceeding REQUESTS_LOG_MAX_BYTES")
+
+    # 11. `fuv-gemini stats` CLI prints daily and weekly summary
+    config.REQUESTS_LOG_MAX_BYTES = orig_max_bytes
+    report = stats.format_stats(log_path=log_path, days=7)
+    ok("By day:" in report and "By week:" in report and "Requests/message:" in report,
+       "format_stats includes overall, daily, and weekly sections")
+    out_buf = io.StringIO()
+    old_argv = sys.argv
+    try:
+        sys.argv = ["fuv-gemini", "stats", "--days", "7"]
+        with contextlib.redirect_stdout(out_buf):
+            cli.main()
+    finally:
+        sys.argv = old_argv
+    ok("fuv-gemini stats (last 7 days)" in out_buf.getvalue(), "CLI `fuv-gemini stats --days 7` prints report")
+finally:
+    if srv is not None:
+        srv.shutdown()
+    config.REQUESTS_LOG = orig_log
+    config.REQUESTS_LOG_MAX_BYTES = orig_max_bytes
+    transport.URL = orig_url
+    transport._urlopen_auth = orig_urlopen
+    transport._open = orig_open
+    transport._time.sleep = orig_sleep
+    auth.token = orig_token
+    auth.clear_token = orig_clear
+    S.KEEPALIVE = orig_keepalive
+    if orig_look_env is None:
+        os.environ.pop("FUV_GEMINI_LOOK", None)
+    else:
+        os.environ["FUV_GEMINI_LOOK"] = orig_look_env
+    shutil.rmtree(tmp, ignore_errors=True)
+
+print("\n%d FAILED" % len(fails) if fails else "\nALL PASS")
+sys.exit(bool(fails))

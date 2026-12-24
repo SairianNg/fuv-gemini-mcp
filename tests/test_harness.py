@@ -24,11 +24,12 @@ def _rm_test_cache():
 atexit.register(_rm_test_cache)
 _TEST_RUNS = os.path.join(_TEST_CACHE, "runs")
 _TEST_RUNS_SUMMARY = os.path.join(_TEST_CACHE, "runs.jsonl")
+_TEST_REQUESTS_LOG = os.path.join(_TEST_CACHE, "requests.jsonl")
 _TEST_SNAPS = os.path.join(_TEST_CACHE, "snap")
 # via sys.modules: fg.snapshot, fg.batch and fg.mcp are functions that hide the modules of the same name
 for _n, _m in list(sys.modules.items()):
     if _n == "fuv_gemini" or _n.startswith("fuv_gemini."):
-        for _k, _v in (("RUNS", _TEST_RUNS), ("RUNS_SUMMARY", _TEST_RUNS_SUMMARY), ("SNAPS", _TEST_SNAPS)):
+        for _k, _v in (("RUNS", _TEST_RUNS), ("RUNS_SUMMARY", _TEST_RUNS_SUMMARY), ("REQUESTS_LOG", _TEST_REQUESTS_LOG), ("SNAPS", _TEST_SNAPS)):
             if hasattr(_m, _k):
                 setattr(_m, _k, _v)
 fails = []

@@ -1,11 +1,35 @@
 """Talking to Gemini Enterprise: streamAssist requests, stream parsing, ask()."""
-import http.client, json, os, socket, subprocess, sys, urllib.error, urllib.request
+import contextlib, http.client, json, os, socket, subprocess, sys, threading, urllib.error, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import ALIASES, CONNECT_TIMEOUT, DEFAULT_MODEL, NO_SETTINGS, PROJECT, URL
-from . import auth as _auth
+from . import auth as _auth, stats as _stats
 from .parse import _DEC
+
+_CTX = threading.local()
+
+
+@contextlib.contextmanager
+def request_context(caller=None, step=None, attempt=1, retry_reason=None):
+    """Attach caller/step/retry metadata for the Gemini request(s) made inside this block."""
+    prev = getattr(_CTX, "meta", None)
+    _CTX.meta = {"caller": caller, "step": step, "attempt": attempt, "retry_reason": retry_reason, "retried_401": False}
+    try:
+        yield
+    finally:
+        _CTX.meta = prev
+
+
+def _http_code_key(code):
+    s = str(code)
+    return s if s in _stats.RESULTS else "http_error"
+
+
+def _log_attempt(caller, model, result, t0, step, attempt, reason, retried_401):
+    _stats.log_request(caller, model, result, _time.monotonic() - t0, step=step,
+                       attempt=attempt + (1 if retried_401 else 0),
+                       retry_reason="401" if retried_401 else reason)
 
 
 class _ConnectFirst:
@@ -50,11 +74,18 @@ def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
         hdrs["Authorization"] = "Bearer " + tok
         hdrs["x-goog-user-project"] = PROJECT
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+        t0 = _time.monotonic()
         try:
             with _open(req, timeout=timeout) as r:
                 return read(r)
         except urllib.error.HTTPError as e:
             if e.code == 401 and not retried:
+                meta = getattr(_CTX, "meta", None)
+                if meta and meta.get("log_401"):
+                    _stats.log_request(meta["caller"], meta.get("model"), "401", _time.monotonic() - t0,
+                                       step=meta.get("step"), attempt=meta.get("attempt", 1),
+                                       retry_reason=meta.get("retry_reason"))
+                    meta["retried_401"] = True
                 _auth.clear_token(tok)
                 continue
             raise
@@ -74,20 +105,34 @@ def ask(question, session=None, web=False, model=None):
     model = ALIASES.get(model, model) if model is not None else DEFAULT_MODEL
     if model:
         body["generationSpec"] = {"modelId": model}
-    try:
-        chunks = _urlopen_auth(URL, 300, json.load, data=json.dumps(body).encode(), method="POST",
-                               headers={"Content-Type": "application/json"})
-    except urllib.error.HTTPError as e:
-        msg = e.read().decode(errors="replace")
+    meta = getattr(_CTX, "meta", None) or {}
+    caller = meta.get("caller") or "ask"
+    step = meta.get("step")
+    t0 = _time.monotonic()
+    with request_context(caller=caller, step=step, attempt=1, retry_reason=None):
+        _CTX.meta["model"] = model
+        _CTX.meta["log_401"] = True
         try:
-            j = json.loads(msg)
-            msg = (j[0] if isinstance(j, list) else j)["error"]["message"]
+            chunks = _urlopen_auth(URL, 300, json.load, data=json.dumps(body).encode(), method="POST",
+                                   headers={"Content-Type": "application/json"})
+        except urllib.error.HTTPError as e:
+            _log_attempt(caller, model, _http_code_key(e.code), t0, step, 1, None, _CTX.meta["retried_401"])
+            msg = e.read().decode(errors="replace")
+            try:
+                j = json.loads(msg)
+                msg = (j[0] if isinstance(j, list) else j)["error"]["message"]
+            except Exception:
+                pass
+            raise RuntimeError("HTTP %s: %s" % (e.code, msg[:500]))
         except Exception:
-            pass
-        raise RuntimeError("HTTP %s: %s" % (e.code, msg[:500]))
+            _log_attempt(caller, model, "network", t0, step, 1, None, _CTX.meta["retried_401"])
+            raise
+        retried_401 = _CTX.meta["retried_401"]
     if isinstance(chunks, dict):
         chunks = [chunks]
     r = _read_reply(chunks)
+    res_code = "skipped" if (not r.text.strip() and r.skipped) else ("empty" if not r.text.strip() else "ok")
+    _log_attempt(caller, model, res_code, t0, step, 1, None, retried_401)
     sources, state, skipped = [], r.state, r.skipped
     for refs, _segments in r.grounding:
         for d in refs:
@@ -239,27 +284,50 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
         body["toolsSpec"]["webGroundingSpec"] = {}
     payload = json.dumps(body).encode()
     reader = _read_stream if cut else json.load
+    outer = getattr(_CTX, "meta", None) or {}
+    caller = outer.get("caller") or "unknown"
+    step = outer.get("step")
+    base_attempt = int(outer.get("attempt") or 1)
+    reason = outer.get("retry_reason")
     for attempt in range(tries):
-        try:
-            chunks = _urlopen_auth(URL, timeout, reader, data=payload, method="POST",
-                                   headers={"Content-Type": "application/json"})
-            break
-        except urllib.error.HTTPError as e:
-            if e.code in (429, 500, 502, 503) and attempt < tries - 1:
-                _time.sleep(10 * (attempt + 1))
-                continue
-            raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
-        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead) as e:
-            if attempt < tries - 1:
-                _time.sleep(10 * (attempt + 1))
-                continue
-            raise RuntimeError("network error after %d tries: %s" % (tries, e))
-    return [chunks] if isinstance(chunks, dict) else chunks
+        cur_attempt = base_attempt + attempt
+        t0 = _time.monotonic()
+        with request_context(caller=caller, step=step, attempt=cur_attempt, retry_reason=reason):
+            _CTX.meta["model"] = model
+            _CTX.meta["log_401"] = True
+            try:
+                chunks = _urlopen_auth(URL, timeout, reader, data=payload, method="POST",
+                                       headers={"Content-Type": "application/json"})
+                out_chunks = [chunks] if isinstance(chunks, dict) else chunks
+                r = _read_reply(out_chunks)
+                res_code = "cut" if r.state == "CUT" else ("skipped" if (not r.text.strip() and r.skipped) else ("empty" if not r.text.strip() else "ok"))
+                _log_attempt(caller, model, res_code, t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                return out_chunks
+            except urllib.error.HTTPError as e:
+                _log_attempt(caller, model, _http_code_key(e.code), t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                if e.code in (429, 500, 502, 503) and attempt < tries - 1:
+                    reason = str(e.code)
+                    _time.sleep(10 * (attempt + 1))
+                    continue
+                raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
+            except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead) as e:
+                _log_attempt(caller, model, "network", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                if attempt < tries - 1:
+                    reason = "network"
+                    _time.sleep(10 * (attempt + 1))
+                    continue
+                raise RuntimeError("network error after %d tries: %s" % (tries, e))
+    return []
 
 
 def look(prompt, timeout=150):
     """One sessionless neon request to paint and describe a shrunk picture; returns text or None."""
-    chunks = _assist_chunks(prompt, "neon", timeout=timeout, tries=1)
+    outer = getattr(_CTX, "meta", None)
+    if outer and outer.get("caller"):
+        chunks = _assist_chunks(prompt, "neon", timeout=timeout, tries=1)
+    else:
+        with request_context(caller="picture_look"):
+            chunks = _assist_chunks(prompt, "neon", timeout=timeout, tries=1)
     r = _read_reply(chunks)
     out = r.text.strip()
     if r.skipped or not r.painted or not out:

@@ -235,8 +235,10 @@ try:
     ok(V.close_up(os.path.join(tmp, "none.png"), (0, 0, 1, 1)) is None, "close-up: None when the picture can't be opened")
 
     # 5. transport.look unit tests (offline via fake _urlopen_auth)
-    orig_url, orig_urlopen = T.URL, T._urlopen_auth
+    from fuv_gemini import config as _cfg
+    orig_url, orig_urlopen, orig_req_log = T.URL, T._urlopen_auth, _cfg.REQUESTS_LOG
     try:
+        _cfg.REQUESTS_LOG = os.path.join(tmp, "requests.jsonl")
         T.URL = "https://example.invalid/v1/assistants/default:streamAssist"
         seen_calls = []
         def fake_urlopen(url, timeout, read, data=None, method=None, headers=None):
@@ -266,7 +268,7 @@ try:
         ]}}]
         ok(T.look("p") is None, "transport.look: None when empty text")
     finally:
-        T.URL, T._urlopen_auth = orig_url, orig_urlopen
+        T.URL, T._urlopen_auth, _cfg.REQUESTS_LOG = orig_url, orig_urlopen, orig_req_log
 
     # 6. pictures.py: concurrency, failure memory, disk cache, FUV_GEMINI_LOOK=0, note unchanged without look, title no look
     orig_dir, orig_ocr, orig_shrink, orig_look = P._dir, P._ocr, V.shrink, T.look
