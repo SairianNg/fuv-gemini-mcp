@@ -164,8 +164,9 @@ try:
     st2, _ = post({"model": "neon", "messages": cont_msgs, "tools": TOOLS})
     s = stats.summarize(stats.read_entries(log_path))
     ok(st1 == 200 and st2 == 200 and s["requests"] == 0 and s["user_messages"] == 0
-       and s["local_steps"].get("local_title") == 1 and s["local_steps"].get("local_continue") == 1,
-       "local title and auto-continue: 0 Gemini requests, 0 user messages")
+       and s["local_steps"].get("local_title") == 1 and s["local_steps"].get("local_continue") == 1
+       and s["starts"] == {"title": 1, "continue": 1},
+       "local title and auto-continue: 0 Gemini requests, 0 user messages, both in what started steps")
 
     # 6. Single-shell streak & repeated shell command (likely polling)
     reset_log()
@@ -375,9 +376,12 @@ try:
             ("typed", "a typed message with a picture", say(reply, with_pic("what is this?"), tools=TOOLS)),
             ("typed", "a message typed while the agent works", say(reply, result, "stop", tools=TOOLS)),
             ("typed", "  ...with a picture", say(reply, result, with_pic("use this one"), tools=TOOLS)),
+            ("typed", "  ...whose words the tool's result has too", say(reply, dict(result, content="use this one: plot.png"), with_pic("use this one"), tools=TOOLS)),
             ("typed", "  ...just after a tool's picture", say(reply, result, with_pic("plot.png"), "stop", tools=TOOLS)),
             ("typed", "a typed message with a notice joined to it", say("fix it\n" + update, tools=TOOLS)),
             ("typed", "a typed message about instructions", say("Instructions from: my teacher", tools=TOOLS)),
+            ("typed", "a typed question about a restart", say(reply, "The server restarted while you were working. Why did the migration fail?", tools=TOOLS)),
+            ("typed", "a typed question about the folder", say(reply, "The working directory has been changed to X. Why?", tools=TOOLS)),
             ("typed", "a background result, then a typed message", say(reply, bg, "and now?", tools=TOOLS)),
             ("typed", "a typed message, then a background result", say(reply, "and now?", bg, tools=TOOLS)),
             ("typed", "1.18's summary words typed in a chat with tools", say(summary, tools=TOOLS)),
@@ -395,10 +399,16 @@ try:
             ("continue", "1.18's automatic Continue", say(reply, S.AUTO_CONTINUE + " if you are unsure.", tools=TOOLS)),
             ("tool", "a tool's result", say(reply, result, tools=TOOLS)),
             ("tool", "a picture from a tool", say(reply, result, with_pic("plot.png"), tools=TOOLS)),
+            ("tool", "  ...with spaces in its name", say(reply, dict(result, content="Image read successfully: my plots/a b.png [image/png]"), with_pic("my plots/a b.png"), tools=TOOLS)),
+            ("tool", "two pictures from tools", say(reply, result, dict(result, content="Image read successfully: b.png [image/png]"),
+                                                    {"role": "user", "content": with_pic("plot.png")["content"] + with_pic("b.png")["content"]}, tools=TOOLS)),
+            ("tool", "a browser screenshot, named only next to the picture", say(reply, dict(result, content="Browser output"), with_pic("screenshot.png"), tools=TOOLS)),
             ("tool", "  ...with no name, and a notice", say(reply, result, {"role": "user", "content": [pic, {"type": "text", "text": update}]}, tools=TOOLS)),
             ("tool", "a result with a notice", say(reply, result, "Instructions from: C:\\p\\AGENTS.md\nBe brief", tools=TOOLS)),
-            ("tool", "work moved to the background", say(reply, result, "User requested that active blocking work be moved to the background.\n\nB", tools=TOOLS)),
-            ("notice", "a restart", say(reply, "The server restarted while you were working. Continue from where you left off.", tools=TOOLS)),
+            ("tool", "work moved to the background", say(reply, result, "User requested that active blocking work be moved to the background.\n\nBackgrounded work:\n- shell: make", tools=TOOLS)),
+            ("notice", "a restart", say(reply, "The server restarted while you were working. Continue from where you left off without repeating completed work.", tools=TOOLS)),
+            ("notice", "a new working folder", say(reply, "The working directory has been changed to C:\\my.project.\n" + update, tools=TOOLS)),
+            ("notice", "a command the person ran", say(reply, "The following shell command was executed by the user:\n\nCommand:\nls", tools=TOOLS)),
             ("unknown", "a malformed message", {"messages": ["x"]})]:
         got = S._started_by(body)
         ok(got == want and got in stats.STEP_STARTS, "%s: %s%s" % (name, want, "" if got == want else ", got " + got))

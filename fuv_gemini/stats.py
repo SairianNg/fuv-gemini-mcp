@@ -293,13 +293,13 @@ def summarize(entries):
         elif kind == "step":
             steps += 1
             outcome = e.get("outcome") or "ok"
+            if isinstance(e.get("start"), str):     # entries from before it was logged have none
+                starts[e["start"]] += 1
             if outcome in ("local_title", "local_continue"):
                 local_steps[outcome] += 1
                 continue
             if outcome == "cancelled":
                 cancelled_steps += 1
-            if isinstance(e.get("start"), str):     # entries from before it was logged have none
-                starts[e["start"]] += 1
             if e.get("new_user"):
                 user_messages += 1
                 cur_shell_streak = 0

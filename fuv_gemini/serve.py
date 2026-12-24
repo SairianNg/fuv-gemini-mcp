@@ -254,12 +254,13 @@ _AUTOMATIC = [(kind, re.compile(start)) for kind, start in (
     ("summary", r"The previous response did not fill in the required summary template"),
     ("after_summary", r"<conversation-checkpoint>"),
     ("notice", r"<system-update>"),
-    ("notice", r"User requested that active blocking work be moved to the background\."),
-    ("notice", r"The server restarted while you were working\."),
+    ("notice", r"User requested that active blocking work be moved to the background\.\n\nBackgrounded work:"),
+    ("notice", r"The server restarted while you were working\. Continue from where you left off without repeating completed work\."),
     ("notice", r"Instructions from: [^\n]+\.md\n"),
-    ("notice", r"The following shell command was executed by the user:"),
-    ("notice", r"The working directory has been changed to "),
+    ("notice", r"The following shell command was executed by the user:\n"),
+    ("notice", r"The working directory has been changed to [^\n]+\.(\n|$)"),
 )]
+_PICTURE_NAME = re.compile(r"[^\s/\\]+\.(png|jpe?g|gif|webp|bmp)", re.I)
 
 
 def _message_kind(text, tools):
@@ -272,13 +273,15 @@ def _message_kind(text, tools):
 
 
 def _tool_picture(message, tool_text):
-    """True for a picture a tool returned: OpenCode sends it in a "user" message after the tool's result,
-    with at most the file's name, which the result gives too."""
+    """True for a picture a tool returned: OpenCode sends it in a "user" message after the tool's result, with
+    at most the file's name: the one its `read` tool reports, or (from other tools) a bare picture file name.
+    Any other words were typed, even if the result has them too."""
     parts = message.get("content")
     if not isinstance(parts, list) or all(p.get("type") == "text" for p in parts):
         return False
     words = [str(p.get("text") or "").strip() for p in parts if p.get("type") == "text"]
-    return all(w in tool_text or w.startswith("<system-update>") for w in words)
+    return all(not w or w.startswith("<system-update>") or _PICTURE_NAME.fullmatch(w)
+               or "read successfully: %s [" % w in tool_text for w in words)
 
 
 def _started_by(body, subagent=False):
