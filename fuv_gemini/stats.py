@@ -24,7 +24,8 @@ SERVE_CALLERS = frozenset({"serve", "picture_look", "picture_zoom"})
 KNOWN_TOOLS = frozenset({
     "shell", "bash", "read", "write", "edit", "glob", "grep", "list", "search",
     "question", "subagent", "task", "webfetch", "websearch", "execute",
-    "apply_patch", "todoread", "todowrite", "todo_read", "todo_write", "lsp",
+    "apply_patch", "patch", "multiedit", "batch", "codesearch", "skill", "plan_enter", "plan_exit", "invalid",
+    "todoread", "todowrite", "todo_read", "todo_write", "lsp",
     "zoom_picture", "run", "check", "web_search",
     "read_file", "write_file", "edit_file", "list_files", "grep_files", "find_files",
 })
@@ -62,37 +63,53 @@ def _valid_ts(val):
     return ts
 
 
+def _try_lock(fd):
+    """Take the lock now, or raise OSError when another process holds it."""
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(fd):
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 @contextlib.contextmanager
 def _file_lock(path):
-    """Cross-process lock around append/trim using a sidecar .lock file."""
-    lock_path = path + ".lock"
-    fd = None
+    """Lock out this process's threads and other processes (sidecar .lock file) around append/trim.
+    Waits REQUESTS_LOG_LOCK_WAIT at most, then raises: losing a log line is better than stalling a request."""
+    deadline = time.monotonic() + config.REQUESTS_LOG_LOCK_WAIT
+    if not _LOCK.acquire(timeout=config.REQUESTS_LOG_LOCK_WAIT):
+        raise TimeoutError("log is busy")
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        if os.name == "nt":
-            import msvcrt
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            while True:
+                try:
+                    _try_lock(fd)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                _unlock(fd)
+        finally:
+            os.close(fd)
     finally:
-        if fd is not None:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        _LOCK.release()
 
 
 def _needs_trim(path, cutoff):
@@ -105,7 +122,7 @@ def _needs_trim(path, cutoff):
     if size == 0:
         return False
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             first = f.readline()
         if not first:
             return False
@@ -117,12 +134,16 @@ def _needs_trim(path, cutoff):
 
 
 def _trim_if_needed(path, now):
+    """Drop old lines once the log passes a limit. Trims a bit below both limits (80% of the size, one day
+    less), so a full log is rewritten now and then, not on every request."""
     cutoff = now - config.REQUESTS_LOG_MAX_DAYS * 86400
     if not _needs_trim(path, cutoff):
         return
+    cutoff += 86400
+    max_bytes = config.REQUESTS_LOG_MAX_BYTES * 8 // 10
     kept = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     obj = json.loads(line)
@@ -136,7 +157,7 @@ def _trim_if_needed(path, now):
         sizes = [len(x.encode("utf-8")) for x in kept]
         total = sum(sizes)
         drop = 0
-        while total > config.REQUESTS_LOG_MAX_BYTES and drop < len(kept):
+        while total > max_bytes and drop < len(kept):
             total -= sizes[drop]
             drop += 1
         if drop:
@@ -149,7 +170,7 @@ def _trim_if_needed(path, now):
                     os.chmod(tmp, 0o600)
                 except OSError:
                     pass
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                 f.writelines(kept)
             os.replace(tmp, path)
         except Exception:
@@ -162,14 +183,21 @@ def _trim_if_needed(path, now):
         pass
 
 
+def _number(val, low, kind=float):
+    try:
+        return max(low, kind(val))
+    except (TypeError, ValueError, OverflowError):
+        return low
+
+
 def _append(entry, log_path=None):
     path = log_path or config.REQUESTS_LOG
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         line = json.dumps(entry, separators=(",", ":")) + "\n"
-        with _LOCK, _file_lock(path):
+        with _file_lock(path):
             fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as f:
+            with os.fdopen(fd, "a", encoding="utf-8", newline="\n") as f:
                 f.write(line)
             _trim_if_needed(path, entry["ts"])
     except Exception:
@@ -184,10 +212,10 @@ def log_request(caller, model, result, seconds, *, step=None, attempt=1, retry_r
         "caller": caller if caller in CALLERS else "unknown",
         "model": _clean_model(model),
         "step": str(step)[:32] if step else None,
-        "attempt": max(1, int(attempt)),
+        "attempt": _number(attempt, 1, int),
         "retry_reason": retry_reason if retry_reason in RETRY_REASONS else None,
         "result": result if result in RESULTS else "error",
-        "seconds": round(max(0.0, float(seconds)), 2),
+        "seconds": round(_number(seconds, 0.0), 2),
     }
     _append(entry, log_path=log_path)
 
@@ -205,7 +233,7 @@ def log_step(model, tools, *, step, new_user=False, repeated_shell=False, outcom
         "new_user": bool(new_user),
         "repeated_shell": bool(repeated_shell),
         "outcome": outcome if outcome in STEP_OUTCOMES else "error",
-        "seconds": round(max(0.0, float(seconds)), 2),
+        "seconds": round(_number(seconds, 0.0), 2),
     }
     _append(entry, log_path=log_path)
 
@@ -214,7 +242,7 @@ def read_entries(log_path=None, since_ts=0.0):
     path = log_path or config.REQUESTS_LOG
     out = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     obj = json.loads(line)

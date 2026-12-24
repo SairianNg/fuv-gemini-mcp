@@ -289,6 +289,95 @@ try:
     ok(len(kept_entries) == 1 and kept_entries[0]["seconds"] == 0.2,
        "30-day expiry and bad-timestamp cleanup run even below size limit")
 
+    # 10b. A full log is trimmed to below its cap, so the next requests only append
+    config.REQUESTS_LOG_MAX_BYTES, writes = 5000, []
+    real_replace = os.replace
+    os.replace = lambda a, b: (writes.append(b), real_replace(a, b))
+    try:
+        open(log_path, "w").close()
+        for _ in range(200):
+            stats.log_request("ask", "neon", "ok", 0.2)
+    finally:
+        os.replace = real_replace
+    ok(os.path.getsize(log_path) <= 5000 and 0 < len(writes) < 40, "full log: under the cap, rewritten now and then (%d of 200)" % len(writes))
+    ok(b"\r" not in open(log_path, "rb").read(), "log lines end in \\n on every system")
+    config.REQUESTS_LOG_MAX_BYTES = orig_max_bytes
+
+    # 10c. Another process holding the lock can't stall a request, and four writers lose nothing
+    import subprocess
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    head = "import sys, time; sys.path.insert(0, sys.argv[1]); from fuv_gemini import config, stats; config.REQUESTS_LOG = sys.argv[2]; "
+    holder = subprocess.Popen([sys.executable, "-c", head + "c = stats._file_lock(sys.argv[2]); c.__enter__(); print('held', flush=True); sys.stdin.read()",
+                               root, log_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    holder.stdout.readline()
+    t0 = time.monotonic()
+    stats.log_request("ask", "neon", "ok", 0.2)
+    waited = time.monotonic() - t0
+    holder.communicate()
+    ok(waited < config.REQUESTS_LOG_LOCK_WAIT + 1, "held lock: gives up after about %.0f s (%.1f s)" % (config.REQUESTS_LOG_LOCK_WAIT, waited))
+    open(log_path, "w").close()
+    many = [subprocess.Popen([sys.executable, "-c", head + "config.REQUESTS_LOG_LOCK_WAIT = 20; [stats.log_request('ask', 'neon', 'ok', 0.1) for _ in range(50)]",
+                              root, log_path]) for _ in range(4)]
+    for m in many:
+        m.wait()
+    ok(len(stats.read_entries(log_path)) == 200, "four processes writing at once: all 200 entries kept")
+
+    # 10d. Odd input: bad numbers and a damaged line are survived
+    open(log_path, "wb").write(b"\xff\xfe broken\n")
+    stats.log_request("ask", "neon", "ok", None, attempt="x")
+    ok(len(stats.read_entries(log_path)) == 1, "bad numbers and undecodable bytes don't raise")
+
+    # 10e. Attempt numbers keep rising through 401, 429 and an unusable reply; a refused request's time isn't counted twice
+    open(log_path, "w").close()
+    transport._urlopen_auth = orig_urlopen
+    auth.token, auth.clear_token = lambda: "tok", lambda _t=None: None
+    good = json.dumps(_reply_chunk('{"message": "hi"}')).encode()
+    codes = [401, 429, "bad", "good"]
+
+    def flaky_open(req, timeout=None):
+        c = codes.pop(0)
+        if isinstance(c, int):
+            raise urllib.error.HTTPError(req.full_url, c, "x", {}, io.BytesIO(b"{}"))
+        return io.BytesIO(good if c == "good" else json.dumps(_reply_chunk('{"tool": ')).encode())
+    transport._open = flaky_open
+    st, _ = post({"model": "neon", "messages": USER, "tools": TOOLS})
+    reqs = [e for e in stats.read_entries(log_path) if e["kind"] == "request"]
+    ok(st == 200 and [e["attempt"] for e in reqs] == [1, 2, 3, 4] and [e["result"] for e in reqs] == ["401", "429", "ok", "ok"],
+       "attempts run 1-4 (%s)" % [(e["attempt"], e["result"], e["retry_reason"]) for e in reqs])
+    clock = [0.0]
+    real_mono = transport._time.monotonic
+    codes = [401, "good"]
+    transport._open = lambda req, timeout=None: (clock.__setitem__(0, clock[0] + 5), flaky_open(req))[1]
+    transport._time.monotonic = lambda: clock[0]
+    try:
+        with transport.request_context(caller="agent"):
+            transport._assist_chunks("q", "neon")
+    finally:
+        transport._time.monotonic = real_mono
+    ok([e["seconds"] for e in stats.read_entries(log_path)[-2:]] == [5.0, 5.0], "after a 401, the second request is timed on its own")
+    transport._open, auth.token, auth.clear_token = orig_open, orig_token, orig_clear
+    transport._urlopen_auth = fake_urlopen
+
+    # 10f. What counts as a user message
+    say = lambda text, **kw: dict({"messages": [{"role": "user", "content": [{"type": "text", "text": text}]}]}, **kw)
+    summary = "Here is the conversation so far:\n\n<conversation>\n..."
+    ok(S._is_new_user(say("fix it", tools=TOOLS)) and S._is_new_user(say("hello")), "a typed message counts")
+    ok(not S._is_new_user(say(summary)), "OpenCode's request to summarise the chat doesn't")
+    ok(S._is_new_user(say(summary, tools=TOOLS)), "  ...but the same words typed in a chat with tools do")
+    ok(not S._is_new_user(say("do this part", tools=TOOLS), subagent=True), "a subagent's task doesn't")
+
+    # 10g. Malformed messages still get an answer over HTTP
+    for bad in (["x"], [None], [{"role": "user", "content": 5}]):
+        queue[:] = [_reply_chunk("ok")]
+        try:
+            st, _ = post({"model": "neon", "messages": bad})
+        except (http.client.HTTPException, OSError) as e:
+            st = type(e).__name__
+        ok(st == 200, "malformed messages %s get a reply (%s)" % (bad, st))
+    queue[:] = []
+    open(log_path, "w").close()
+    stats.log_request("ask", "neon", "ok", 0.2)
+
     # 11. `fuv-gemini stats` CLI prints daily and weekly summary
     config.REQUESTS_LOG_MAX_BYTES = orig_max_bytes
     report = stats.format_stats(log_path=log_path, days=7)

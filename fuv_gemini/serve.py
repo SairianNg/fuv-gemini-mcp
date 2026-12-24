@@ -147,6 +147,7 @@ def _title(messages):
 
 
 AUTO_CONTINUE = "Continue if you have next steps, or stop and ask for clarification"
+SUMMARISE = "Here is the conversation so far:"      # how OpenCode 1.18 starts its request to shorten a chat
 ALREADY_DONE = "Nothing more to do: my answer is above."
 
 
@@ -244,10 +245,17 @@ def _shell_cmd(args):
     return v.strip() if isinstance(v, str) and v.strip() else ""
 
 
-def _is_new_user(messages):
-    if not messages or messages[-1].get("role") != "user":
+def _is_new_user(body, subagent=False):
+    """True when this step answers a message the person typed: not a tool result, OpenCode's automatic
+    "Continue", its request to summarise a long chat, or the task an agent gives a subagent."""
+    try:
+        last = body["messages"][-1]
+        if subagent or last.get("role") != "user":
+            return False
+        text = _text(last.get("content"), attachments=False)
+        return AUTO_CONTINUE not in text and not (not body.get("tools") and text.startswith(SUMMARISE))
+    except Exception:       # malformed messages: answer() reports them, counting must not
         return False
-    return AUTO_CONTINUE not in _text(messages[-1].get("content"), attachments=False)
 
 
 def _repeated_shell(messages, calls):
@@ -295,11 +303,13 @@ def answer(body, step=None, meta=None):
     zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
     offered = dict(tools, **{ZOOM: ZOOM_TOOL}) if zooms else tools
     prompt, why, reason, tries = build_prompt(messages, offered), "", None, 0
+    attempt = 1
     while tries < TRIES:
         tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
-        with _SLOTS, transport.request_context(caller="serve", step=step, attempt=tries, retry_reason=reason):
+        with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason) as sent:
             text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
+        attempt = sent["attempt"]
         if memory:
             raise RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings")
         if not tools:
@@ -414,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         except BadRequest as e:
             return self._error(400, str(e))
         t0, box = time.time(), {}
-        meta = {"new_user": _is_new_user(body["messages"]), "outcome": "ok"}
+        meta = {"new_user": _is_new_user(body, bool(self.headers.get("x-parent-session-id"))), "outcome": "ok"}
         step = uuid.uuid4().hex[:12]
 
         def log_done():

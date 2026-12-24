@@ -12,12 +12,13 @@ _CTX = threading.local()
 
 @contextlib.contextmanager
 def request_context(caller=None, step=None, attempt=1, retry_reason=None):
-    """Attach caller/step/retry metadata for the Gemini request(s) made inside this block."""
+    """Attach caller/step/retry metadata for the Gemini request(s) made inside this block. `attempt` in the
+    yielded dict moves on with every request _assist_chunks() sends: it is the next one's number."""
     prev = getattr(_CTX, "meta", None)
     _CTX.meta = {"caller": caller, "step": step, "attempt": attempt, "retry_reason": retry_reason,
                  "retried_401": False, "auth_phase": False}
     try:
-        yield
+        yield _CTX.meta
     finally:
         _CTX.meta = prev
 
@@ -28,6 +29,7 @@ def _http_code_key(code):
 
 
 def _log_attempt(caller, model, result, t0, step, attempt, reason, retried_401):
+    t0 = _CTX.meta.get("sent", t0)     # after a 401: time the second request only, not the refused one and sign-in
     _stats.log_request(caller, model, result, _time.monotonic() - t0, step=step,
                        attempt=attempt + (1 if retried_401 else 0),
                        retry_reason="401" if retried_401 else reason)
@@ -81,6 +83,8 @@ def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
         hdrs["x-goog-user-project"] = PROJECT
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         t0 = _time.monotonic()
+        if meta is not None:
+            meta["sent"] = t0
         try:
             with _open(req, timeout=timeout) as r:
                 return read(r)
@@ -293,13 +297,12 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
         body["toolsSpec"]["webGroundingSpec"] = {}
     payload = json.dumps(body).encode()
     reader = _read_stream if cut else json.load
-    outer = getattr(_CTX, "meta", None) or {}
+    outer = getattr(_CTX, "meta", None) or {"attempt": 1}
     caller = outer.get("caller") or "unknown"
     step = outer.get("step")
-    base_attempt = int(outer.get("attempt") or 1)
     reason = outer.get("retry_reason")
     for attempt in range(tries):
-        cur_attempt = base_attempt + attempt
+        cur_attempt = outer["attempt"]
         t0 = _time.monotonic()
         with request_context(caller=caller, step=step, attempt=cur_attempt, retry_reason=reason):
             _CTX.meta["model"] = model
@@ -311,9 +314,11 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                 r = _read_reply(out_chunks)
                 res_code = "cut" if r.state == "CUT" else ("skipped" if (not r.text.strip() and r.skipped) else ("empty" if not r.text.strip() else "ok"))
                 _log_attempt(caller, model, res_code, t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                outer["attempt"] = cur_attempt + 1 + _CTX.meta["retried_401"]
                 return out_chunks
             except urllib.error.HTTPError as e:
                 _log_attempt(caller, model, _http_code_key(e.code), t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                outer["attempt"] = cur_attempt + 1 + _CTX.meta["retried_401"]
                 if e.code in (429, 500, 502, 503) and attempt < tries - 1:
                     reason = str(e.code)
                     _time.sleep(10 * (attempt + 1))
@@ -322,6 +327,7 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
             except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead) as e:
                 if not _CTX.meta["auth_phase"]:
                     _log_attempt(caller, model, "network", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                    outer["attempt"] = cur_attempt + 1 + _CTX.meta["retried_401"]
                 if attempt < tries - 1:
                     reason = "network"
                     _time.sleep(10 * (attempt + 1))
