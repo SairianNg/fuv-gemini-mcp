@@ -1,9 +1,10 @@
 # Blocks a pull request that would delete or empty more than MAX_GONE files.
-# pull_request_target runs main's copy of this file, so a pull request can't switch the check off by editing it.
-# That is only safe while this never checks out or runs the pull request's code: it just reads GitHub's file list.
+# "Protect main" requires this check, so a pull request that deletes this file is blocked too: the check never reports.
+# It stops accidents. A pull request that edits this file runs its own copy, so read any change to it before merging.
+# (pull_request_target would run main's copy, but GitHub turns that off by default on public repositories.)
 name: Mass delete guard
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 permissions:
   pull-requests: read
