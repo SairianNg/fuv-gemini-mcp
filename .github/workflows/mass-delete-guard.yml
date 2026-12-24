@@ -1,0 +1,36 @@
+# Blocks a pull request that would delete or empty more than MAX_GONE files.
+# "Protect main" requires this check, so a pull request that deletes this file is blocked too: the check never reports.
+# It stops accidents. A pull request that edits this file runs its own copy, so read any change to it before merging.
+# (pull_request_target would run main's copy, but GitHub turns that off by default on public repositories.)
+name: Mass delete guard
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions:
+  pull-requests: read
+jobs:
+  mass-delete-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Count deleted and emptied files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          MAX_GONE: 10
+        run: |
+          changed=$(gh api "$PR" --jq .changed_files)
+          if [ "$changed" -ge 3000 ]; then   # GitHub lists 3000 files at most, so deletions could be hidden
+            echo "::error::$changed files changed: too many to check. Split this pull request."
+            exit 1
+          fi
+          # e69de29... is git's id for an empty file
+          gone=$(gh api --paginate "$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or (.status != "added" and .sha == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")) | .filename | @json')
+          count=$(grep -c . <<< "$gone" || true)
+          echo "Deleted or emptied: $count (limit $MAX_GONE)"
+          echo "$gone"
+          if [ "$count" -gt "$MAX_GONE" ]; then
+            echo "::error::This would delete or empty $count files (limit $MAX_GONE). If you mean it, split it into smaller pull requests."
+            exit 1
+          fi
