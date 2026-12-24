@@ -19,6 +19,10 @@ RESULTS = frozenset({
     "401", "429", "500", "502", "503", "http_error", "network", "error",
 })
 STEP_OUTCOMES = frozenset({"ok", "local_title", "local_continue", "cancelled", "error", "too_large"})
+# What a serve step answers: a message the person typed, a tool's result, or something OpenCode or an agent sent.
+STEP_STARTS = frozenset({
+    "typed", "tool", "background", "summary", "after_summary", "continue", "notice", "subagent", "title", "unknown",
+})
 SHELL_TOOLS = frozenset({"shell", "bash"})
 SERVE_CALLERS = frozenset({"serve", "picture_look", "picture_zoom"})
 KNOWN_TOOLS = frozenset({
@@ -220,7 +224,7 @@ def log_request(caller, model, result, seconds, *, step=None, attempt=1, retry_r
     _append(entry, log_path=log_path)
 
 
-def log_step(model, tools, *, step, new_user=False, repeated_shell=False, outcome="ok", seconds=0.0, log_path=None):
+def log_step(model, tools, *, step, start="unknown", repeated_shell=False, outcome="ok", seconds=0.0, log_path=None):
     """Append one serve step record. Only known tool names (never args) are recorded. Never raises."""
     names = [_clean_tool(t) for t in (tools or []) if isinstance(t, str) and t]
     entry = {
@@ -230,7 +234,8 @@ def log_step(model, tools, *, step, new_user=False, repeated_shell=False, outcom
         "model": _clean_model(model),
         "step": str(step)[:32] if step else None,
         "tools": names,
-        "new_user": bool(new_user),
+        "start": start if start in STEP_STARTS else "unknown",
+        "new_user": start == "typed",
         "repeated_shell": bool(repeated_shell),
         "outcome": outcome if outcome in STEP_OUTCOMES else "error",
         "seconds": round(_number(seconds, 0.0), 2),
@@ -268,6 +273,7 @@ def summarize(entries):
     user_messages = 0
     steps = 0
     local_steps = collections.Counter()
+    starts = collections.Counter()
     cancelled_steps = 0
     single_shell_steps = 0
     max_shell_streak = 0
@@ -292,6 +298,8 @@ def summarize(entries):
                 continue
             if outcome == "cancelled":
                 cancelled_steps += 1
+            if isinstance(e.get("start"), str):     # entries from before it was logged have none
+                starts[e["start"]] += 1
             if e.get("new_user"):
                 user_messages += 1
                 cur_shell_streak = 0
@@ -318,6 +326,7 @@ def summarize(entries):
         "requests_per_user_message": round(serve_requests / user_messages, 2) if user_messages else None,
         "steps": steps,
         "local_steps": dict(local_steps),
+        "starts": dict(starts),
         "cancelled_steps": cancelled_steps,
         "single_shell_steps": single_shell_steps,
         "max_shell_streak": max_shell_streak,
@@ -344,8 +353,8 @@ def format_stats(log_path=None, days=7, now=None):
     overall = summarize(entries)
     lines = ["fuv-gemini stats (last %d days)" % days, ""]
     rpm = ("%.2f" % overall["requests_per_user_message"]) if overall["requests_per_user_message"] is not None else "-"
-    lines.append("Requests: %d  |  User messages: %d  |  Requests/message: %s" % (
-        overall["requests"], overall["user_messages"], rpm))
+    lines.append("Requests: %d (%d from OpenCode)  |  User messages: %d  |  Requests/message: %s" % (
+        overall["requests"], overall["serve_requests"], overall["user_messages"], rpm))
     if overall["by_caller"]:
         parts = ["%s=%d" % (k, v) for k, v in sorted(overall["by_caller"].items(), key=lambda x: (-x[1], x[0]))]
         lines.append("By caller: " + ", ".join(parts))
@@ -356,6 +365,9 @@ def format_stats(log_path=None, days=7, now=None):
         lines.append("Retries: 0")
     lines.append("Single-shell steps: %d (max in a row: %d)  |  Repeated shell: %d" % (
         overall["single_shell_steps"], overall["max_shell_streak"], overall["repeated_shell_steps"]))
+    if overall["starts"]:
+        parts = ["%s=%d" % (k, v) for k, v in sorted(overall["starts"].items(), key=lambda x: (-x[1], x[0]))]
+        lines.append("Steps started by: " + ", ".join(parts))
     if overall["local_steps"] or overall["cancelled_steps"]:
         extra = ["%s=%d" % (k, v) for k, v in sorted(overall["local_steps"].items())]
         if overall["cancelled_steps"]:
@@ -370,7 +382,7 @@ def format_stats(log_path=None, days=7, now=None):
         for key in sorted(buckets):
             s = summarize(buckets[key])
             r = ("%.2f" % s["requests_per_user_message"]) if s["requests_per_user_message"] is not None else "-"
-            lines.append("  %-10s  req=%-4d  msgs=%-3d  req/msg=%-5s  retries=%-3d  1-shell=%-3d (streak %d)  repeat-shell=%d" % (
-                key, s["requests"], s["user_messages"], r, s["retries_total"],
+            lines.append("  %-10s  req=%-4d  opencode=%-4d  msgs=%-3d  req/msg=%-5s  retries=%-3d  1-shell=%-3d (streak %d)  repeat-shell=%d" % (
+                key, s["requests"], s["serve_requests"], s["user_messages"], r, s["retries_total"],
                 s["single_shell_steps"], s["max_shell_streak"], s["repeated_shell_steps"]))
     return "\n".join(lines)

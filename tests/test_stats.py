@@ -359,12 +359,68 @@ try:
     transport._urlopen_auth = fake_urlopen
 
     # 10f. What counts as a user message
-    say = lambda text, **kw: dict({"messages": [{"role": "user", "content": [{"type": "text", "text": text}]}]}, **kw)
+    say = lambda *texts, **kw: dict({"messages": [{"role": "system", "content": "s"}] + [
+        t if isinstance(t, dict) else {"role": "user", "content": t} for t in texts]}, **kw)
     summary = "Here is the conversation so far:\n\n<conversation>\n..."
-    ok(S._is_new_user(say("fix it", tools=TOOLS)) and S._is_new_user(say("hello")), "a typed message counts")
-    ok(not S._is_new_user(say(summary)), "OpenCode's request to summarise the chat doesn't")
-    ok(S._is_new_user(say(summary, tools=TOOLS)), "  ...but the same words typed in a chat with tools do")
-    ok(not S._is_new_user(say("do this part", tools=TOOLS), subagent=True), "a subagent's task doesn't")
+    bg = '<background-result kind="shell" id="sh_1" state="completed" command="make">\nok\n</background-result>'
+    ask = "You MUST summarize the conversation above into a structured summary that will be given to another agent."
+    update = "<system-update>\nToday's date is now: Thu Dec 24 2026\n</system-update>"
+    reply = {"role": "assistant", "content": "Done."}
+    result = {"role": "tool", "tool_call_id": "c1", "content": "Image read successfully: plot.png [image/png]"}
+    pic = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    with_pic = lambda *texts: {"role": "user", "content": [{"type": "text", "text": t} for t in texts] + [pic]}
+    for want, name, body in [
+            ("typed", "a typed message", say("fix it", tools=TOOLS)),
+            ("typed", "a typed message with no tools", say([{"type": "text", "text": "hello"}])),
+            ("typed", "a typed message with a picture", say(reply, with_pic("what is this?"), tools=TOOLS)),
+            ("typed", "a message typed while the agent works", say(reply, result, "stop", tools=TOOLS)),
+            ("typed", "  ...with a picture", say(reply, result, with_pic("use this one"), tools=TOOLS)),
+            ("typed", "  ...just after a tool's picture", say(reply, result, with_pic("plot.png"), "stop", tools=TOOLS)),
+            ("typed", "a typed message with a notice joined to it", say("fix it\n" + update, tools=TOOLS)),
+            ("typed", "a typed message about instructions", say("Instructions from: my teacher", tools=TOOLS)),
+            ("typed", "a background result, then a typed message", say(reply, bg, "and now?", tools=TOOLS)),
+            ("typed", "a typed message, then a background result", say(reply, "and now?", bg, tools=TOOLS)),
+            ("typed", "1.18's summary words typed in a chat with tools", say(summary, tools=TOOLS)),
+            ("background", "a typed message already answered, then a background result", say("fix it", reply, bg, tools=TOOLS)),
+            ("background", "a finished subagent", say(reply, bg.replace("shell", "subagent"), tools=TOOLS)),
+            ("background", "a background result with a notice", say(reply, bg, update, tools=TOOLS)),
+            ("summary", "1.18's summary request", say(summary)),
+            ("summary", "2.6's summary request", say(reply, result, ask, tools=TOOLS)),
+            ("summary", "  ...with no tools", say(ask)),
+            ("summary", "  ...right after a typed message", say(reply, "fix it", ask, tools=TOOLS)),
+            ("summary", "a later summary request", say(reply, "Update the existing checkpoint in the conversation above into one.", tools=TOOLS)),
+            ("summary", "a second try at a summary", say(ask, "The previous response did not fill in the required summary template. Do", tools=TOOLS)),
+            ("after_summary", "the first step after a summary", say("<conversation-checkpoint>\nThe following is", tools=TOOLS)),
+            ("typed", "  ...that also answers a typed message", say("<conversation-checkpoint>\nThe following is", "fix it", tools=TOOLS)),
+            ("continue", "1.18's automatic Continue", say(reply, S.AUTO_CONTINUE + " if you are unsure.", tools=TOOLS)),
+            ("tool", "a tool's result", say(reply, result, tools=TOOLS)),
+            ("tool", "a picture from a tool", say(reply, result, with_pic("plot.png"), tools=TOOLS)),
+            ("tool", "  ...with no name, and a notice", say(reply, result, {"role": "user", "content": [pic, {"type": "text", "text": update}]}, tools=TOOLS)),
+            ("tool", "a result with a notice", say(reply, result, "Instructions from: C:\\p\\AGENTS.md\nBe brief", tools=TOOLS)),
+            ("tool", "work moved to the background", say(reply, result, "User requested that active blocking work be moved to the background.\n\nB", tools=TOOLS)),
+            ("notice", "a restart", say(reply, "The server restarted while you were working. Continue from where you left off.", tools=TOOLS)),
+            ("unknown", "a malformed message", {"messages": ["x"]})]:
+        got = S._started_by(body)
+        ok(got == want and got in stats.STEP_STARTS, "%s: %s%s" % (name, want, "" if got == want else ", got " + got))
+    ok(S._started_by(say("do this part", tools=TOOLS), subagent=True) == "subagent", "a subagent's task: subagent")
+
+    # 10f2. The same over HTTP: the log says what started each step and nothing of what was in it
+    open(log_path, "w").close()
+    for texts in (["PRIVATE-1"], [reply, result], [reply, bg.replace("make", "PRIVATE-2")], [ask], ["<conversation-checkpoint>\nPRIVATE-3"]):
+        queue[:] = [_reply_chunk('{"message": "ok"}')]
+        post(dict(say(*texts, tools=TOOLS), model="neon"))
+    raw = open(log_path, encoding="utf-8").read()
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(s["user_messages"] == 1 and s["requests"] == 5 and s["requests_per_user_message"] == 5.0
+       and s["starts"] == {"typed": 1, "tool": 1, "background": 1, "summary": 1, "after_summary": 1},
+       "five steps, one typed message: 5.00 requests/message (%s)" % s["starts"])
+    ok("PRIVATE" not in raw and "background-result" not in raw, "no message text in the log")
+    stats.log_step("neon", [], step="s", start="PRIVATE-4", log_path=log_path)
+    ok(stats.read_entries(log_path)[-1]["start"] == "unknown", "a start that isn't on the list is logged as unknown")
+    ok(stats.summarize([{"kind": "step", "ts": 1.0, "new_user": True}])["user_messages"] == 1, "older log entries still count")
+    stats.log_request("web_search", "neon", "ok", 0.2)
+    ok("Requests: 6 (5 from OpenCode)  |  User messages: 1  |  Requests/message: 5.00" in stats.format_stats(log_path=log_path),
+       "the report shows the requests its ratio uses")
 
     # 10g. Malformed messages still get an answer over HTTP
     for bad in (["x"], [None], [{"role": "user", "content": 5}]):
