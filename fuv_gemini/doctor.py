@@ -27,7 +27,7 @@ def _check_google(tok):
         if e.code == 403:
             return True, "ok   Google reachable"
         if e.code == 401:
-            return False, "FIX  signed out (HTTP 401): run fuv-gemini login (no browser here: fuv-gemini login --phone)"
+            return False, "FIX  signed out (HTTP 401): run fuv-gemini login (no browser here: fuv-gemini login --remote)"
         return False, "FIX  Google returned HTTP %s" % e.code
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError):
         return False, "FIX  can't reach Google: check your internet connection"
@@ -80,7 +80,7 @@ def doctor(port=None):
         if warn:
             print("note " + warn)
     else:
-        print("FIX  signed out: run fuv-gemini login (no browser here: fuv-gemini login --phone)")
+        print("FIX  signed out: run fuv-gemini login (no browser here: fuv-gemini login --remote)")
         failed = True
 
     if tok and config.URL:

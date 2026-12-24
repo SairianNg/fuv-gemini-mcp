@@ -135,8 +135,12 @@ ok(r["code"] == 0 and r["logged_in"] == [False], "signin runs login")
 r = run_cli(["log", "in"])
 ok(r["code"] == 0 and r["logged_in"] == [False], "log in runs login")
 
-r = run_cli(["log", "in", "--phone"])
-ok(r["code"] == 0 and r["logged_in"] == [True], "log in --phone runs login(phone=True)")
+for flag in ("--remote", "--ssh", "--phone"):
+    r = run_cli(["login", flag])
+    ok(r["code"] == 0 and r["logged_in"] == [True], "login %s runs remote login" % flag)
+
+r = run_cli(["log", "in", "--remote"])
+ok(r["code"] == 0 and r["logged_in"] == [True], "log in --remote runs remote login")
 
 # 4. D: Commands refuse unknown extra words and suggest `fuv-gemini ask`
 for argv in [

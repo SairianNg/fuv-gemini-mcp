@@ -28,7 +28,7 @@ class _FakeResp:
 
 
 class _DummyLock:
-    def __init__(self, path): self.path = path
+    def __init__(self, path, on_wait=None): self.path = path
     def __enter__(self): return self
     def __exit__(self, *exc): return False
 
@@ -279,6 +279,132 @@ auth.GCLOUD_DIR = _keep_dir
 _home.cleanup()
 for _k, _v in zip(("HOME", "USERPROFILE", "DISPLAY", "FUV_GEMINI_AUTO_LOGIN"), _keep[3:]):
     os.environ.pop(_k, None) if _v is None else os.environ.update({_k: _v})
+
+# --- Issue #13: remote terminal sign-in (waiting notice, --phone skips lock, SSH hint, timeout cooldown)
+_rhome = tempfile.TemporaryDirectory()
+_rcred = os.path.join(_rhome.name, "credentials.db")
+open(_rcred, "wb").close()
+_rkeep = (
+    auth.GCLOUD_DIR, auth._Lock, auth._run_login, auth._print_token,
+    auth.subprocess.Popen, sys.stdin, auth.LOGIN_WAIT, auth.LOGIN_COOLDOWN,
+    os.environ.get("HOME"), os.environ.get("USERPROFILE"), os.environ.get("DISPLAY"),
+    os.environ.get("SSH_CONNECTION"), os.environ.get("FUV_GEMINI_AUTO_LOGIN"),
+)
+try:
+    auth.GCLOUD_DIR = _rhome.name
+    auth._Lock = _RealLock
+    os.environ.update(HOME=_rhome.name, USERPROFILE=_rhome.name, DISPLAY=":0", FUV_GEMINI_AUTO_LOGIN="1")
+    os.environ.pop("SSH_CONNECTION", None)
+    auth._LOGIN_COOLDOWN_UNTIL = 0.0
+    auth.clear_token()
+
+    # 13a & 13b: while a browser sign-in holds the lock, another login announces the wait at once,
+    # and login --phone does NOT wait behind the lock.
+    lock_path = os.path.expanduser("~/.cache/fuv-gemini/login.lock")
+    phone_ran = threading.Event()
+    class _PhoneP:
+        def __init__(self, cmd, **kw): self.pid = 2
+        def wait(self, timeout=None): phone_ran.set(); return 0
+        def kill(self): pass
+    auth.subprocess.Popen = _PhoneP
+    sys.stdin = _TTY(True)
+    auth._run_login = lambda env: 0
+    auth._print_token = lambda: ""
+
+    wait_err = io.StringIO()
+    with _RealLock(lock_path):
+        # phone_login must finish immediately even while login.lock is held
+        with contextlib.redirect_stderr(io.StringIO()):
+            pt = threading.Thread(target=auth.phone_login, daemon=True)
+            pt.start()
+            pt.join(timeout=2.0)
+        ok(not pt.is_alive() and phone_ran.is_set(), "login --phone does not wait behind a held login lock")
+
+        # a second browser sign-in prints a waiting message right away with the timeout
+        auth.LOGIN_WAIT = 300
+        def _waiter():
+            with contextlib.redirect_stderr(wait_err):
+                auth.auto_login("signing in", force=True)
+        wt = threading.Thread(target=_waiter, daemon=True)
+        wt.start()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and "another sign-in" not in wait_err.getvalue():
+            time.sleep(0.05)
+        ok("another sign-in is already running" in wait_err.getvalue() and "300 s" in wait_err.getvalue()
+           and "login --remote" in wait_err.getvalue(),
+           "waiting on login lock announces it at once with wait time and --remote hint")
+    wt.join(timeout=2.0)
+
+    # 13c: SSH / remote terminal suggests --remote
+    os.environ["SSH_CONNECTION"] = "10.0.0.1 54321 10.0.0.2 22"
+    ssh_err = io.StringIO()
+    with contextlib.redirect_stderr(ssh_err):
+        auth.auto_login("signing in", force=True)
+    ok("login --remote" in ssh_err.getvalue(), "SSH session suggests fuv-gemini login --remote")
+    os.environ.pop("SSH_CONNECTION", None)
+
+    # 13d: after a sign-in times out, serve/token does not open another one during cooldown
+    auth._LOGIN_COOLDOWN_UNTIL = 0.0
+    auth.LOGIN_COOLDOWN = 300
+    auth.clear_token()
+    attempts = [0]
+    def _timeout_login(env):
+        attempts[0] += 1
+        raise auth.subprocess.TimeoutExpired("gcloud", 300)
+    auth._run_login = _timeout_login
+    auth._print_token = lambda: ""
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            auth.token()
+            ok(False, "first timed-out token() raises Not signed in")
+        except RuntimeError as e:
+            ok("Not signed in" in str(e), "first timed-out token() raises Not signed in")
+        try:
+            auth.token()
+            ok(False, "second token() during cooldown raises Not signed in")
+        except RuntimeError as e:
+            ok("Not signed in" in str(e), "second token() during cooldown raises Not signed in")
+    ok(attempts[0] == 1, "after a timeout, auto_login is skipped during cooldown (1 attempt, not 2)")
+
+    # explicit force=True still runs even during cooldown, and success clears cooldown
+    auth._run_login = lambda env: (attempts.__setitem__(0, attempts[0] + 1) or 0)
+    with contextlib.redirect_stderr(io.StringIO()):
+        ok(auth.auto_login("signing in", force=True) is True and attempts[0] == 2,
+           "explicit login (force=True) runs during cooldown and clears it")
+    ok(auth._LOGIN_COOLDOWN_UNTIL == 0.0, "successful login resets cooldown")
+
+    # remote recovery: if credentials.db updates while auto_login fails, token() picks it up and clears cooldown
+    auth._LOGIN_COOLDOWN_UNTIL = 0.0
+    auth.clear_token()
+    def _fail_after_remote(env):
+        os.utime(_rcred, (time.time() + 10,) * 2)
+        raise auth.subprocess.TimeoutExpired("gcloud", 300)
+    auth._run_login = _fail_after_remote
+    tok_calls = [0]
+    def _tok_after_remote():
+        tok_calls[0] += 1
+        return "" if tok_calls[0] == 1 else "tok-from-remote"
+    auth._print_token = _tok_after_remote
+    with contextlib.redirect_stderr(io.StringIO()):
+        got = auth.token()
+    ok(got == "tok-from-remote" and auth._LOGIN_COOLDOWN_UNTIL == 0.0,
+       "token() picks up remote sign-in after browser timeout and clears cooldown")
+
+    # prefetch_token clears cooldown when it finds a valid token
+    auth._LOGIN_COOLDOWN_UNTIL = time.monotonic() + 300
+    auth.clear_token()
+    auth._print_token = lambda: "tok-prefetched"
+    th = auth.prefetch_token()
+    if th:
+        th.join(timeout=2.0)
+    ok(auth._LOGIN_COOLDOWN_UNTIL == 0.0, "prefetch_token clears cooldown on valid token")
+finally:
+    (auth.GCLOUD_DIR, auth._Lock, auth._run_login, auth._print_token,
+     auth.subprocess.Popen, sys.stdin, auth.LOGIN_WAIT, auth.LOGIN_COOLDOWN) = _rkeep[:8]
+    auth._LOGIN_COOLDOWN_UNTIL = 0.0
+    for _k, _v in zip(("HOME", "USERPROFILE", "DISPLAY", "SSH_CONNECTION", "FUV_GEMINI_AUTO_LOGIN"), _rkeep[8:]):
+        os.environ.pop(_k, None) if _v is None else os.environ.update({_k: _v})
+    _rhome.cleanup()
 
 if fails:
     print("FAILED: %d" % len(fails))

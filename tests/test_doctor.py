@@ -179,7 +179,7 @@ saved_desktop = auth._desktop_env
 saved_run = auth._run_login
 saved_lock = auth._Lock
 class _NoLock:
-    def __init__(self, p): pass
+    def __init__(self, p, *a, **kw): pass
     def __enter__(self): return self
     def __exit__(self, *a): return False
 try:

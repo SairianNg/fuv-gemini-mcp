@@ -67,7 +67,7 @@ fuv-gemini login
 
 Your browser opens. Sign in with your Fulbright account. The sign-in lasts about 12 hours.
 
-**On a remote computer (SSH, or Zed connected to another machine)?** Use `fuv-gemini login --phone`. It prints a
+**On a remote computer (SSH, or Zed connected to another machine)?** Use `fuv-gemini login --remote` (or `--ssh`). It prints a
 link to open on any device, and you paste the code back into the terminal.
 
 ### 3. Try it

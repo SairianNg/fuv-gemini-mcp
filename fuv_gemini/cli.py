@@ -217,10 +217,11 @@ def main():
         sys.exit(setup(args[1] if len(args) > 1 else "fuv-settings.json"))
     if cmd in ("login", "signin") or (cmd == "log" and len(args) >= 2 and args[1].lower() == "in"):
         rest = args[2:] if cmd == "log" else args[1:]
-        if rest not in ([], ["--phone"]):
-            usage = "usage: fuv-gemini login [--phone]   (--phone: open a link on your phone, paste the code back)"
+        remote_flags = ("--remote", "--ssh", "--phone")
+        if rest and not (len(rest) == 1 and rest[0] in remote_flags):
+            usage = "usage: fuv-gemini login [--remote]   (--remote: print a link to open on any device, paste the code back; also --ssh, --phone)"
             sys.exit(_usage_hint(usage, raw_args) if any(not a.startswith("-") for a in rest) else usage)
-        sys.exit(login(phone=rest == ["--phone"]))
+        sys.exit(login(phone=bool(rest)))
     if cmd == "doctor":
         args.pop(0)
         port = PORT

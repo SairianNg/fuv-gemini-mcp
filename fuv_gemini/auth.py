@@ -9,6 +9,7 @@ from .config import GCLOUD, GCLOUD_DIR, LOGIN_BROWSER, LOGIN_CONFIG
 LOGIN_CMD = [GCLOUD, "auth", "login", "--login-config=" + LOGIN_CONFIG]
 LOGIN_HINT = "fuv-gemini login"
 LOGIN_WAIT = 300          # seconds to finish the sign-in in the browser
+LOGIN_COOLDOWN = 300      # seconds to wait after a timed-out auto sign-in before trying again
 LOGIN_AGE_RENEW = 10      # hours: renew before a job starts (FUV's login lasts about 12 h)
 TOKEN_TTL = 300           # seconds to reuse the access token in memory
 
@@ -16,6 +17,7 @@ _TOKEN_LOCK = _threading.RLock()
 _TOKEN = ""
 _TOKEN_AT = 0.0
 _TOKEN_SIGNIN = 0
+_LOGIN_COOLDOWN_UNTIL = 0.0
 
 
 def _print_token():
@@ -24,13 +26,20 @@ def _print_token():
 
 
 DESKTOP_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY")
+REMOTE_VARS = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
+
+
+def _is_remote(env=None):
+    """True when running inside an SSH or remote editor terminal (e.g. Zed Remote SSH)."""
+    env = os.environ if env is None else env
+    return any(env.get(k) for k in REMOTE_VARS)
 
 
 def _desktop_env():
     """The environment with the desktop session's display added when it is missing (MCP servers and
     agent shells often start without DISPLAY; gcloud then falls back to asking for a pasted code)."""
     env = dict(os.environ)
-    if not sys.platform.startswith("linux") or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+    if not sys.platform.startswith("linux") or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY") or _is_remote(env):
         return env
     try:
         out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True,
@@ -45,8 +54,9 @@ def _desktop_env():
 
 
 class _Lock:
-    def __init__(self, path):
+    def __init__(self, path, on_wait=None):
         self.path = path
+        self.on_wait = on_wait
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -54,16 +64,25 @@ class _Lock:
             import msvcrt
             self.fh = open(self.path, "a+b")
             self.fh.seek(0)
+            waited = False
             while True:
                 try:
                     msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
+                    if not waited and self.on_wait:
+                        waited = True
+                        self.on_wait()
                     _time.sleep(0.2)
         else:
             import fcntl
             self.fh = open(self.path, "w")
-            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if self.on_wait:
+                    self.on_wait()
+                fcntl.flock(self.fh, fcntl.LOCK_EX)
         return self.fh
 
     def __exit__(self, *exc):
@@ -106,15 +125,23 @@ def _login_once(why, force):
     """Run the official gcloud sign-in: it opens the browser, and the FUV Microsoft sign-in goes through
     when the browser is already signed in. No clicking or scraping by us. One at a time (lock file);
     a second job waiting on the lock just reuses the new sign-in. Off with FUV_GEMINI_AUTO_LOGIN=0."""
+    global _LOGIN_COOLDOWN_UNTIL
     if not force and os.environ.get("FUV_GEMINI_AUTO_LOGIN", "1") == "0":
+        return False
+    if not force and _time.monotonic() < _LOGIN_COOLDOWN_UNTIL:
         return False
     lock = os.path.expanduser("~/.cache/fuv-gemini/login.lock")
     before = _signin_time()
-    with _Lock(lock):
+    def _say_waiting():
+        sys.stderr.write("fuv-gemini: another sign-in is already running (can take up to %d s); "
+                         "waiting... (or run: fuv-gemini login --remote)\n" % LOGIN_WAIT)
+        sys.stderr.flush()
+    with _Lock(lock, on_wait=_say_waiting):
         if _signin_time() != before and _print_token():   # someone else signed in while we waited
+            _LOGIN_COOLDOWN_UNTIL = 0.0
             return True
-        sys.stderr.write("fuv-gemini: %s; opening the FUV sign-in in your browser (waits %d s)...\n"
-                         % (why, LOGIN_WAIT))
+        if not force and _time.monotonic() < _LOGIN_COOLDOWN_UNTIL:
+            return False
         try:
             env = _desktop_env()
             if LOGIN_BROWSER and not env.get("BROWSER"):
@@ -127,10 +154,22 @@ def _login_once(why, force):
                     # from a sandboxed shell or MCP server can crash before it shows (seen 8 Dec: zygote error)
                     env["BROWSER"] = "systemd-run --user --quiet --collect xdg-open %s"
                 if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
-                    sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; run: fuv-gemini login --phone\n")
+                    sys.stderr.write("fuv-gemini: no desktop session found, so no browser can open; run: fuv-gemini login --remote\n")
                     return False
-            return _run_login(env) == 0
-        except (subprocess.TimeoutExpired, OSError) as e:
+            if _is_remote():
+                sys.stderr.write("fuv-gemini: remote terminal detected; if no browser opens on your screen, "
+                                 "run: fuv-gemini login --remote\n")
+            sys.stderr.write("fuv-gemini: %s; opening the FUV sign-in in your browser (waits %d s)...\n"
+                             % (why, LOGIN_WAIT))
+            ok = _run_login(env) == 0
+            if ok:
+                _LOGIN_COOLDOWN_UNTIL = 0.0
+            return ok
+        except subprocess.TimeoutExpired as e:
+            _LOGIN_COOLDOWN_UNTIL = _time.monotonic() + LOGIN_COOLDOWN
+            sys.stderr.write("fuv-gemini: sign-in did not finish: %s\n" % e)
+            return False
+        except OSError as e:
             sys.stderr.write("fuv-gemini: sign-in did not finish: %s\n" % e)
             return False
 
@@ -141,28 +180,28 @@ PHONE_WAIT = 600          # seconds to open the link on another device and paste
 def phone_login():
     """Sign in from another device: gcloud prints a link, you open it on a phone (or any browser), sign in
     with FUV, and paste the code it shows back here. Needs a terminal to type into. Returns True when done."""
+    global _LOGIN_COOLDOWN_UNTIL
     if not (sys.stdin and sys.stdin.isatty()):
-        sys.stderr.write("fuv-gemini: --phone needs a terminal to paste the code into; run it in a terminal window\n")
+        sys.stderr.write("fuv-gemini: --remote needs a terminal to paste the code into; run it in a terminal window\n")
         return False
-    lock = os.path.expanduser("~/.cache/fuv-gemini/login.lock")
-    with _Lock(lock):
-        sys.stderr.write("fuv-gemini: open the link below on your phone or any browser, sign in with your FUV account,\n"
-                         "then paste the code it shows here and press Enter (waits %d s).\n" % PHONE_WAIT)
-        p = subprocess.Popen(LOGIN_CMD + ["--no-launch-browser"], env=_desktop_env())
-        try:
-            code = p.wait(timeout=PHONE_WAIT)
-        except subprocess.TimeoutExpired:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
-            p.kill(); p.wait()
-            sys.stderr.write("fuv-gemini: sign-in did not finish in %d s\n" % PHONE_WAIT)
-            return False
-        except BaseException:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
-            p.kill(); p.wait()
-            raise
+    sys.stderr.write("fuv-gemini: open the link below on your phone or any browser, sign in with your FUV account,\n"
+                     "then paste the code it shows here and press Enter (waits %d s).\n" % PHONE_WAIT)
+    p = subprocess.Popen(LOGIN_CMD + ["--no-launch-browser"])
+    try:
+        code = p.wait(timeout=PHONE_WAIT)
+    except subprocess.TimeoutExpired:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        p.kill(); p.wait()
+        sys.stderr.write("fuv-gemini: sign-in did not finish in %d s\n" % PHONE_WAIT)
+        return False
+    except BaseException:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        p.kill(); p.wait()
+        raise
     if code == 0:
+        _LOGIN_COOLDOWN_UNTIL = 0.0
         clear_token()
         return True
     return False
@@ -183,17 +222,23 @@ def _cached_token(signin):
 
 
 def token():
-    global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN
+    global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN, _LOGIN_COOLDOWN_UNTIL
     with _TOKEN_LOCK:
         signin = _signin_time()
         t = _cached_token(signin)
         if t:
+            _LOGIN_COOLDOWN_UNTIL = 0.0
             return t
         _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = "", 0.0, 0
         t = _print_token()
-        if not t and auto_login("not signed in"):
-            signin = _signin_time()
-            t = _print_token()
+        if t:
+            _LOGIN_COOLDOWN_UNTIL = 0.0
+        if not t:
+            if auto_login("not signed in") or _signin_time() != signin:
+                signin = _signin_time()
+                t = _print_token()
+                if t:
+                    _LOGIN_COOLDOWN_UNTIL = 0.0
         if not t:
             raise RuntimeError("Not signed in. Run: " + LOGIN_HINT)
         _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = t, _time.monotonic(), signin
@@ -203,14 +248,16 @@ def token():
 def prefetch_token():
     """Fetch the access token in a daemon background thread; never signs in, prints, or raises."""
     def _run():
-        global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN
+        global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN, _LOGIN_COOLDOWN_UNTIL
         try:
             with _TOKEN_LOCK:
                 signin = _signin_time()
                 if _cached_token(signin):
+                    _LOGIN_COOLDOWN_UNTIL = 0.0
                     return
                 t = _print_token()
                 if t:
+                    _LOGIN_COOLDOWN_UNTIL = 0.0
                     _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = t, _time.monotonic(), signin
         except Exception:
             pass
