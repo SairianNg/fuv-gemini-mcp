@@ -437,7 +437,8 @@ def agent(task, folder, model=None, max_turns=DEFAULT_TURNS, max_seconds=None, p
                             turn, max_turns, " Last turn: give final or blocked." if left == 0 else "")])
         stats["prompt_chars"].append(len(q))
         t1 = _time.time()
-        text, state, memory = transport._assist_raw(q, model, cut=True)
+        with transport.request_context(caller="agent", step="%s:%d" % (rid, turn)):
+            text, state, memory = transport._assist_raw(q, model, cut=True)
         stats["cut"] += state == "CUT"
         log.write(json.dumps({"turn": turn, "s": round(_time.time() - t1, 1), "state": state, "prompt": len(q),
                               "reply": _red(text)}) + "\n")

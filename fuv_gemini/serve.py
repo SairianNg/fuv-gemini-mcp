@@ -5,7 +5,7 @@ reply back into text or tool calls. OpenCode runs the tools itself, with its own
 Only this computer can connect, and web pages are refused: the server spends your FUV licence."""
 import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import ocfg, pictures, transport
+from . import ocfg, pictures, stats, transport
 from .auth import prefetch_token
 from .config import CARBON_NOTE, is_carbon
 from .parse import _parse
@@ -147,6 +147,7 @@ def _title(messages):
 
 
 AUTO_CONTINUE = "Continue if you have next steps, or stop and ask for clarification"
+SUMMARISE = "Here is the conversation so far:"      # how OpenCode 1.18 starts its request to shorten a chat
 ALREADY_DONE = "Nothing more to do: my answer is above."
 
 
@@ -222,7 +223,68 @@ def _friendly(err):
     return "\u26a0 fuv-gemini hit a problem: %s. If it keeps happening, run `fuv-gemini doctor` in a terminal." % err
 
 
-def answer(body):
+def _retry_reason(err_msg):
+    """Map a read_reply/_zoom ValueError message to a fixed-list retry reason code."""
+    if err_msg.startswith(ZOOM + ":"):
+        return "zoom_error"
+    if "no tool " in err_msg:
+        return "unknown_tool"
+    if "must be a JSON object" in err_msg:
+        return "bad_args"
+    if " needs: " in err_msg:
+        return "missing_args"
+    if err_msg.startswith("it was empty"):
+        return "empty_reply"
+    return "bad_json"
+
+
+def _shell_cmd(args):
+    if not isinstance(args, dict):
+        return ""
+    v = args.get("command") or args.get("cmd")
+    return v.strip() if isinstance(v, str) and v.strip() else ""
+
+
+def _is_new_user(body, subagent=False):
+    """True when this step answers a message the person typed: not a tool result, OpenCode's automatic
+    "Continue", its request to summarise a long chat, or the task an agent gives a subagent."""
+    try:
+        last = body["messages"][-1]
+        if subagent or last.get("role") != "user":
+            return False
+        text = _text(last.get("content"), attachments=False)
+        return AUTO_CONTINUE not in text and not (not body.get("tools") and text.startswith(SUMMARISE))
+    except Exception:       # malformed messages: answer() reports them, counting must not
+        return False
+
+
+def _repeated_shell(messages, calls):
+    """True when any shell command in `calls` repeats one already run earlier in `messages` (or in `calls`)."""
+    try:
+        seen = set()
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                for c in m.get("tool_calls") or []:
+                    if not isinstance(c, dict):
+                        continue
+                    f = c.get("function") or {}
+                    if isinstance(f, dict) and f.get("name") in stats.SHELL_TOOLS:
+                        cmd = _shell_cmd(_args(f.get("arguments")))
+                        if cmd:
+                            seen.add(cmd)
+        for name, args in calls:
+            if name in stats.SHELL_TOOLS:
+                cmd = _shell_cmd(args)
+                if cmd:
+                    if cmd in seen:
+                        return True
+                    seen.add(cmd)
+    except Exception:
+        return False
+    return False
+
+
+def answer(body, step=None, meta=None):
     """One chat request -> (message, calls, prompt length, reply length)."""
     messages = body["messages"]
     tools = {} if body.get("tool_choice") == "none" else {
@@ -231,23 +293,29 @@ def answer(body):
     if not tools:
         title = _title(messages)
         if title:
+            if meta is not None:
+                meta["outcome"] = "local_title"
             return title, [], 0, 0
     elif _after_final(messages):
+        if meta is not None:
+            meta["outcome"] = "local_continue"
         return ALREADY_DONE, [], 0, 0
     zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
     offered = dict(tools, **{ZOOM: ZOOM_TOOL}) if zooms else tools
-    prompt, why, tries = build_prompt(messages, offered), "", 0
+    prompt, why, reason, tries = build_prompt(messages, offered), "", None, 0
+    attempt = 1
     while tries < TRIES:
         tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
-        with _SLOTS:
+        with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason) as sent:
             text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
+        attempt = sent["attempt"]
         if memory:
             raise RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings")
         if not tools:
             if text:
                 return text, [], len(ask), len(text)
-            why = "it was empty (state %s)" % state
+            why, reason = "it was empty (state %s)" % state, "empty_reply"
             continue
         try:
             msg, calls = read_reply(text, offered)
@@ -255,9 +323,9 @@ def answer(body):
             if looks:       # ours to run: take the looks, then ask again with them in the picture's note
                 try:
                     _zoom(looks)
-                    zooms, why, tries = zooms - 1, "", tries - 1
+                    zooms, why, reason, tries = zooms - 1, "", "zoom", tries - 1
                 except ValueError as e:     # counts as a failed try; the last one left is for the answer
-                    why = str(e)
+                    why, reason = str(e), "zoom_error"
                     if tries >= TRIES - 1:
                         zooms, tries, why = 0, TRIES - 1, why + ". Answer without %s" % ZOOM
                 if not zooms:
@@ -266,7 +334,7 @@ def answer(body):
                 continue
             return msg, calls, len(ask), len(text)
         except ValueError as e:
-            why = str(e)
+            why, reason = str(e), _retry_reason(str(e))
     raise RuntimeError("Gemini's reply could not be used after %d tries: %s" % (TRIES, why))
 
 
@@ -356,10 +424,27 @@ class Handler(BaseHTTPRequestHandler):
         except BadRequest as e:
             return self._error(400, str(e))
         t0, box = time.time(), {}
+        meta = {"new_user": _is_new_user(body, bool(self.headers.get("x-parent-session-id"))), "outcome": "ok"}
+        step = uuid.uuid4().hex[:12]
+
+        def log_done():
+            try:
+                dt = time.time() - t0
+                if "err" in box:
+                    outcome = "too_large" if box.get("code") == "context_length_exceeded" else "error"
+                    stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
+                                   outcome=outcome, seconds=dt)
+                else:
+                    calls = box["ok"][1]
+                    stats.log_step(body["model"], [n for n, _ in calls], step=step, new_user=meta["new_user"],
+                                   repeated_shell=_repeated_shell(body["messages"], calls),
+                                   outcome=meta["outcome"], seconds=dt)
+            except Exception:
+                pass
 
         def work():
             try:
-                box["ok"] = with_note(body, answer(body))
+                box["ok"] = with_note(body, answer(body, step=step, meta=meta))
             except Exception as e:
                 box["err"] = " ".join(str(e).split()) or type(e).__name__
                 if "PROMPT_TOO_LARGE" in box["err"]:      # these words make OpenCode shorten the chat and go on
@@ -370,7 +455,10 @@ class Handler(BaseHTTPRequestHandler):
             (self._stream if body.get("stream") else self._whole)(body, th, box)
         except OSError:     # OpenCode hung up (Esc): nothing left to tell it
             self.close_connection = True
+            stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
+                           outcome="cancelled", seconds=time.time() - t0)
             return print("%s: cancelled after %.0fs" % (body["model"], time.time() - t0), flush=True)
+        log_done()
         what = box.get("err") or ", ".join(n for n, _ in box["ok"][1]) or "answer"
         print("%s: %s (%.0fs)" % (body["model"], what, time.time() - t0), flush=True)
 

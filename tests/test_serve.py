@@ -1,7 +1,11 @@
 """fuv-gemini serve, offline: Gemini is faked; requests go over real local HTTP."""
 import contextlib, http.client, io, json, os, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from fuv_gemini import serve as S
+from fuv_gemini import config as _cfg, serve as S
+import atexit, shutil as _shutil, tempfile as _tempfile
+_TEST_LOG_DIR = _tempfile.mkdtemp(prefix="fuv-serve-test-")
+atexit.register(_shutil.rmtree, _TEST_LOG_DIR, True)
+_cfg.REQUESTS_LOG = os.path.join(_TEST_LOG_DIR, "requests.jsonl")
 fails = []
 def ok(c, msg):
     print(("PASS " if c else "FAIL ") + msg); c or fails.append(msg)

@@ -18,6 +18,7 @@ terminal.
 | Let Claude Code or Codex ask Gemini | [Add it to your agent](#add-it-to-claude-code-or-codex) |
 | Give Gemini a longer job | [Jobs guide](docs/JOBS.md) |
 | Find out what's wrong | `fuv-gemini doctor` |
+| See how many Gemini requests you use | `fuv-gemini stats` |
 
 ## Rules
 

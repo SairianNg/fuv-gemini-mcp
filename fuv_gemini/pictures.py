@@ -177,7 +177,8 @@ def _get_look(key, path):
             else:
                 rgb, w, h = shrunk
                 try:
-                    ans = transport.look(vision.prompt(rgb, w, h))
+                    with transport.request_context(caller="picture_look"):
+                        ans = transport.look(vision.prompt(rgb, w, h))
                     if ans and ans.strip():
                         val = ans.strip()
                     else:
@@ -257,7 +258,8 @@ def zoom(key, area, question=""):
                 if ask is None:
                     reason = "this computer could not open the picture"
                 else:
-                    text = (transport.look(ask, timeout=ZOOM_TIMEOUT) or "").strip()
+                    with transport.request_context(caller="picture_zoom"):
+                        text = (transport.look(ask, timeout=ZOOM_TIMEOUT) or "").strip()
             except Exception as e:
                 reason = " ".join(str(e).split())[:80] or type(e).__name__
         if text:

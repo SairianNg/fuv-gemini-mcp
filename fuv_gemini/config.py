@@ -56,6 +56,11 @@ def carbon_note(model, default, how="-m neon"):
 RUNS = os.path.expanduser("~/.cache/fuv-gemini/runs")
 # One summary line per finished job (turns used, result, files/lines changed): the data for setting limits.
 RUNS_SUMMARY = os.path.expanduser("~/.cache/fuv-gemini/runs.jsonl")
+# One line per Gemini request and per serve step (no prompts, replies or tool args): powers `fuv-gemini stats`.
+REQUESTS_LOG = os.path.expanduser("~/.cache/fuv-gemini/requests.jsonl")
+REQUESTS_LOG_MAX_BYTES = 5_000_000
+REQUESTS_LOG_MAX_DAYS = 30
+REQUESTS_LOG_LOCK_WAIT = 2.0    # seconds a request may wait for another process's write before its entry is dropped
 DEFAULT_TURNS = 40        # turns per agent job (was 25/30; raised 14 Dec 2026, to be set from runs.jsonl)
 SECONDS_PER_TURN = 36     # time limit = turns x this (read jobs) or x 2 (write jobs): 40 turns -> 24 / 48 min
 EMAIL = _re.compile(r"[A-Za-z0-9_.+-]+(?:@|%40)[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")

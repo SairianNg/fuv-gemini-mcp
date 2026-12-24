@@ -1,8 +1,13 @@
-import contextlib, io, json, os, sys, tempfile, threading, time, urllib.error, urllib.request
+import atexit, contextlib, io, json, os, shutil, sys, tempfile, threading, time, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fuv_gemini.auth as auth
+import fuv_gemini.config as config
 import fuv_gemini.transport as transport
+
+_LOG_DIR = tempfile.mkdtemp(prefix="fuv-auth-test-")     # these fake requests must not reach the real log
+atexit.register(shutil.rmtree, _LOG_DIR, True)
+config.REQUESTS_LOG = os.path.join(_LOG_DIR, "requests.jsonl")
 
 fails = []
 
