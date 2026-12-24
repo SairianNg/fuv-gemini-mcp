@@ -49,7 +49,7 @@ From Claude Code or Codex, ask your agent to give Gemini a job. It uses `gemini_
 Run a list of jobs from a JSONL file (one `{"id", "task", "dir"}` per line, up to 2 at a time):
 
 ```bash
-fuv-gemini batch jobs.jsonl --parallel 2 --out results/
+fuv-gemini batch --parallel 2 --out results/ jobs.jsonl
 ```
 
 Keep short checked facts to pass into later jobs (`--notes NAME`):

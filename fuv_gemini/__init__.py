@@ -10,7 +10,7 @@ Terminal:  fuv-gemini [ask] "question"      new chat (use ask for a single word 
            fuv-gemini -m argon "question"     pick a model (default neon)
            fuv-gemini --models                list the models FUV has switched on
 Chat:      fuv-gemini [chat [--dir DIR] [--write] [-m MODEL]]   interactive agent chat
-Batch:     fuv-gemini batch JOBS.jsonl [--parallel 2] [--out DIR]   (one {"id","task","dir"} per line)
+Batch:     fuv-gemini batch [--parallel 2] [--out DIR] JOBS.jsonl   (one {"id","task","dir"} per line)
 Research:  fuv-gemini agent --web --dir DIR "task"   (adds a web_search tool; sources listed)
 Write:     fuv-gemini agent --write --dir DIR "task"   (edits a throwaway copy; prints snapshot + diff)
 Apply:     fuv-gemini apply SNAPSHOT_ID [--dir DIR]    (apply a write job's snapshot to your real files)
