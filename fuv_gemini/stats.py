@@ -1,9 +1,9 @@
 """Local request and serve-step logging and `fuv-gemini stats` reporting.
 
-Privacy: only counts, timings, model names, tool names, and fixed-list reason/result codes are ever
+Privacy: only counts, timings, known model/tool labels, and fixed-list reason/result codes are ever
 written. Prompts, replies, tool arguments, file paths, raw error text, emails, and FUV ids never
 reach the log."""
-import collections, datetime, json, os, threading, time
+import collections, contextlib, datetime, json, math, os, tempfile, threading, time
 from . import config
 
 _LOCK = threading.Lock()
@@ -21,25 +21,105 @@ RESULTS = frozenset({
 STEP_OUTCOMES = frozenset({"ok", "local_title", "local_continue", "cancelled", "error", "too_large"})
 SHELL_TOOLS = frozenset({"shell", "bash"})
 SERVE_CALLERS = frozenset({"serve", "picture_look", "picture_zoom"})
+KNOWN_TOOLS = frozenset({
+    "shell", "bash", "read", "write", "edit", "glob", "grep", "list", "search",
+    "question", "subagent", "task", "webfetch", "websearch", "execute",
+    "apply_patch", "todoread", "todowrite", "todo_read", "todo_write", "lsp",
+    "zoom_picture", "run", "check", "web_search",
+    "read_file", "write_file", "edit_file", "list_files", "grep_files", "find_files",
+})
 
 
 def _clean_model(model):
     if not model:
         return "default"
     s = str(model).strip()
+    if s in config.ALIASES:
+        return s
     for alias, full in config.ALIASES.items():
         if full and s == full:
             return alias
-    return s[:40]
+    return "other"
+
+
+def _clean_tool(name):
+    if isinstance(name, str) and name in KNOWN_TOOLS:
+        return name
+    return "other"
+
+
+def _valid_ts(val):
+    try:
+        ts = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(ts):
+        return None
+    try:
+        datetime.datetime.fromtimestamp(ts)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return ts
+
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """Cross-process lock around append/trim using a sidecar .lock file."""
+    lock_path = path + ".lock"
+    fd = None
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if fd is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _needs_trim(path, cutoff):
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    if size > config.REQUESTS_LOG_MAX_BYTES:
+        return True
+    if size == 0:
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            first = f.readline()
+        if not first:
+            return False
+        obj = json.loads(first)
+        ts = _valid_ts(obj.get("ts")) if isinstance(obj, dict) else None
+        return ts is None or ts < cutoff
+    except (OSError, ValueError):
+        return True
 
 
 def _trim_if_needed(path, now):
-    try:
-        if os.path.getsize(path) <= config.REQUESTS_LOG_MAX_BYTES:
-            return
-    except OSError:
-        return
     cutoff = now - config.REQUESTS_LOG_MAX_DAYS * 86400
+    if not _needs_trim(path, cutoff):
+        return
     kept = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -48,14 +128,36 @@ def _trim_if_needed(path, now):
                     obj = json.loads(line)
                 except ValueError:
                     continue
-                if float(obj.get("ts", 0)) >= cutoff:
+                if not isinstance(obj, dict):
+                    continue
+                ts = _valid_ts(obj.get("ts"))
+                if ts is not None and ts >= cutoff:
                     kept.append(line)
-        if sum(len(x) for x in kept) > config.REQUESTS_LOG_MAX_BYTES:
-            kept = kept[len(kept) // 2:]
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.writelines(kept)
-        os.replace(tmp, path)
+        sizes = [len(x.encode("utf-8")) for x in kept]
+        total = sum(sizes)
+        drop = 0
+        while total > config.REQUESTS_LOG_MAX_BYTES and drop < len(kept):
+            total -= sizes[drop]
+            drop += 1
+        if drop:
+            kept = kept[drop:]
+        parent = os.path.dirname(path) or "."
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=".requests-", suffix=".tmp")
+        try:
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.writelines(kept)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError:
         pass
 
@@ -65,8 +167,9 @@ def _append(entry, log_path=None):
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         line = json.dumps(entry, separators=(",", ":")) + "\n"
-        with _LOCK:
-            with open(path, "a", encoding="utf-8") as f:
+        with _LOCK, _file_lock(path):
+            fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(line)
             _trim_if_needed(path, entry["ts"])
     except Exception:
@@ -90,8 +193,8 @@ def log_request(caller, model, result, seconds, *, step=None, attempt=1, retry_r
 
 
 def log_step(model, tools, *, step, new_user=False, repeated_shell=False, outcome="ok", seconds=0.0, log_path=None):
-    """Append one serve step record. Only tool names (never args) are recorded. Never raises."""
-    names = [str(t)[:40] for t in (tools or []) if isinstance(t, str) and t]
+    """Append one serve step record. Only known tool names (never args) are recorded. Never raises."""
+    names = [_clean_tool(t) for t in (tools or []) if isinstance(t, str) and t]
     entry = {
         "kind": "step",
         "ts": round(time.time(), 2),
@@ -117,7 +220,11 @@ def read_entries(log_path=None, since_ts=0.0):
                     obj = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(obj, dict) and float(obj.get("ts", 0)) >= since_ts:
+                if not isinstance(obj, dict):
+                    continue
+                ts = _valid_ts(obj.get("ts"))
+                if ts is not None and ts >= since_ts:
+                    obj["ts"] = ts
                     out.append(obj)
     except OSError:
         pass
@@ -139,7 +246,8 @@ def summarize(entries):
     cur_shell_streak = 0
     repeated_shell_steps = 0
 
-    for e in sorted(entries, key=lambda x: float(x.get("ts", 0))):
+    valid = [(ts, e) for e in entries if isinstance(e, dict) for ts in (_valid_ts(e.get("ts")),) if ts is not None]
+    for _ts, e in sorted(valid, key=lambda x: x[0]):
         kind = e.get("kind")
         if kind == "request":
             requests += 1
@@ -229,7 +337,7 @@ def format_stats(log_path=None, days=7, now=None):
     for title, period in (("By day", "day"), ("By week", "week")):
         buckets = collections.defaultdict(list)
         for e in entries:
-            buckets[_bucket_key(e.get("ts", now), period)].append(e)
+            buckets[_bucket_key(e["ts"], period)].append(e)
         lines.extend(["", title + ":"])
         for key in sorted(buckets):
             s = summarize(buckets[key])

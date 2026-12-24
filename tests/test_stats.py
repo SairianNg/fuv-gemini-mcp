@@ -61,17 +61,29 @@ try:
     TOOLS = [tool("shell", "command"), tool("read", "filePath")]
     USER = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "SECRET_PROMPT_ALPHA"}]
 
+    def _step_count():
+        return sum(1 for e in stats.read_entries(log_path) if e.get("kind") == "step")
+
     def post(body):
+        before = _step_count()
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
         with contextlib.redirect_stdout(io.StringIO()):
             c.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
             r = c.getresponse()
             raw = r.read().decode()
+        c.close()
+        deadline = time.time() + 3.0
+        while time.time() < deadline and _step_count() <= before:
+            time.sleep(0.01)
         return r.status, json.loads(raw)
 
+    all_raw_logs = []
+
     def reset_log():
-        if os.path.exists(log_path):
-            os.remove(log_path)
+        with stats._LOCK:
+            if os.path.exists(log_path):
+                all_raw_logs.append(open(log_path, encoding="utf-8").read())
+                os.remove(log_path)
 
     # 1. Clean serve step: 1 request, 1 step, 1 user message, 0 retries
     reset_log()
@@ -81,6 +93,14 @@ try:
     ok(st == 200 and s["requests"] == 1 and s["user_messages"] == 1 and s["retries_total"] == 0 and s["requests_per_user_message"] == 1.0,
        "clean step: 1 request, 1 user message, 0 retries")
 
+    # 1b. Clean serve step with tools disabled still counts genuine user message
+    reset_log()
+    queue[:] = [_reply_chunk("plain answer")]
+    st, _ = post({"model": "neon", "messages": USER})
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(st == 200 and s["requests"] == 1 and s["user_messages"] == 1,
+       "no-tools step: counts genuine user message")
+
     # 2. Unusable reply in serve: 2 requests, 1 retry (bad_json)
     reset_log()
     queue[:] = [_reply_chunk('{"tools": [{"tool": "read", "args": {"filePath": "a" bad}}]}'),
@@ -89,6 +109,8 @@ try:
     s = stats.summarize(stats.read_entries(log_path))
     ok(st == 200 and s["requests"] == 2 and s["retries_total"] == 1 and s["retries"].get("bad_json") == 1,
        "unusable reply: 2 requests, 1 bad_json retry")
+    ok(S._retry_reason("there is no tool 'empty_cache'; the tools are: read") == "unknown_tool",
+       "_retry_reason: tool name containing 'empty' classifies as unknown_tool")
 
     # 3. HTTP 429 in transport._assist_chunks: 2 requests, 1 retry (429)
     reset_log()
@@ -166,16 +188,18 @@ try:
        and s["single_shell_steps"] == 2 and s["max_shell_streak"] == 2 and s["repeated_shell_steps"] == 1,
        "shell tracking: 2 single-shell steps in a row, 1 repeated shell command")
 
-    # 7. Privacy: prompt text, replies, tool arguments, paths, raw error text, emails, FUV ids never reach log
-    raw_log = open(log_path, encoding="utf-8").read()
+    # 7. Privacy: prompt text, replies, tool arguments, paths, raw error text, emails, FUV ids, unknown model/tool never reach log
     reset_log()
     secret_user = [{"role": "user", "content": "email alice@fulbright.edu.vn path /home/secret/file.py id proj-999"}]
     err_secret = urllib.error.HTTPError("https://example", 500, "Err", {}, io.BytesIO(b"RAW_ERR_LEAK_XYZ"))
-    queue[:] = [err_secret, _reply_chunk(json.dumps({"tools": [{"tool": "read", "args": {"filePath": "/secret/path/token.txt"}}]}))]
-    post({"model": "neon", "messages": secret_user, "tools": TOOLS})
-    raw_log += open(log_path, encoding="utf-8").read()
+    custom_tools = TOOLS + [tool("bob@secret.example", "x")]
+    queue[:] = [err_secret, _reply_chunk(json.dumps({"tools": [{"tool": "bob@secret.example", "args": {"x": "/secret/path/token.txt"}}]}))]
+    post({"model": "neon", "messages": secret_user, "tools": custom_tools})
+    stats.log_request("ask", "carol@secret.example", "ok", 0.1)
+    raw_log = "".join(all_raw_logs) + open(log_path, encoding="utf-8").read()
     for forbidden in ("SECRET_PROMPT_ALPHA", "SECRET_REPLY_BETA", "SECRET_CMD_POLL", "SECRET_429_BODY",
-                      "alice@fulbright.edu.vn", "/home/secret/file.py", "proj-999", "RAW_ERR_LEAK_XYZ", "/secret/path/token.txt"):
+                      "alice@fulbright.edu.vn", "bob@secret.example", "carol@secret.example",
+                      "/home/secret/file.py", "proj-999", "RAW_ERR_LEAK_XYZ", "/secret/path/token.txt"):
         ok(forbidden not in raw_log, "privacy: %r never reaches requests.jsonl" % forbidden)
 
     # 8. ask() logging + 401 refresh retry logging via real _urlopen_auth
@@ -210,6 +234,32 @@ try:
        and s["results"].get("401") == 1 and s["retries"].get("401") == 1 and "SECRET_ASK_PROMPT" not in raw_ask_log,
        "ask() + 401 retry: both requests logged under caller=ask with no prompt text")
 
+    # 8b. Token acquisition failure does not log an HTTP request; parse failure does
+    reset_log()
+    def fail_token():
+        raise RuntimeError("Not signed in")
+    auth.token = fail_token
+    try:
+        transport.ask("hi", model="neon")
+    except RuntimeError:
+        pass
+    ok(stats.summarize(stats.read_entries(log_path))["requests"] == 0,
+       "token acquisition failure does not log an HTTP request")
+
+    auth.token = lambda: "tok-1"
+    class _BadJsonResp(_FakeResp):
+        def __init__(self):
+            self._b = b"not json"
+    transport._open = lambda req, timeout=0: _BadJsonResp()
+    try:
+        transport.ask("hi", model="neon")
+    except ValueError:
+        pass
+    s = stats.summarize(stats.read_entries(log_path))
+    ok(s["requests"] == 1 and s["results"].get("error") == 1,
+       "reply parse failure still logs the completed HTTP attempt")
+    transport._open = open_401_then_ok
+
     # 9. Failed log write never breaks a request
     bad_dir = os.path.join(tmp, "not_a_file")
     os.makedirs(bad_dir, exist_ok=True)
@@ -218,13 +268,26 @@ try:
     out2, _ = transport.ask("hi", model="neon")
     ok(out2 == "hello", "failed log write is ignored and never breaks a request")
 
-    # 10. Size trimming keeps the log bounded
+    # 10. Size trimming, 30-day age expiry, and malformed timestamp tolerance
     config.REQUESTS_LOG = log_path
     reset_log()
     config.REQUESTS_LOG_MAX_BYTES = 500
     for i in range(25):
         stats.log_request("serve", "neon", "ok", 0.5, step="s%d" % i)
-    ok(os.path.getsize(log_path) <= 600, "log trims itself when exceeding REQUESTS_LOG_MAX_BYTES")
+    ok(os.path.getsize(log_path) <= 500, "log trims itself to REQUESTS_LOG_MAX_BYTES")
+
+    config.REQUESTS_LOG_MAX_BYTES = orig_max_bytes
+    reset_log()
+    old_ts = round(time.time() - (config.REQUESTS_LOG_MAX_DAYS + 2) * 86400, 2)
+    with open(log_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"kind": "request", "ts": old_ts, "caller": "ask", "model": "neon", "result": "ok", "seconds": 0.1}) + "\n")
+        f.write(json.dumps({"kind": "request", "ts": None, "caller": "ask", "model": "neon", "result": "ok", "seconds": 0.1}) + "\n")
+        f.write(json.dumps({"kind": "request", "ts": "bad", "caller": "ask", "model": "neon", "result": "ok", "seconds": 0.1}) + "\n")
+        f.write(json.dumps({"kind": "request", "ts": 1e20, "caller": "ask", "model": "neon", "result": "ok", "seconds": 0.1}) + "\n")
+    stats.log_request("ask", "neon", "ok", 0.2)
+    kept_entries = stats.read_entries(log_path)
+    ok(len(kept_entries) == 1 and kept_entries[0]["seconds"] == 0.2,
+       "30-day expiry and bad-timestamp cleanup run even below size limit")
 
     # 11. `fuv-gemini stats` CLI prints daily and weekly summary
     config.REQUESTS_LOG_MAX_BYTES = orig_max_bytes

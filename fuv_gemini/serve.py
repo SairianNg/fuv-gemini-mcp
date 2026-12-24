@@ -226,14 +226,14 @@ def _retry_reason(err_msg):
     """Map a read_reply/_zoom ValueError message to a fixed-list retry reason code."""
     if err_msg.startswith(ZOOM + ":"):
         return "zoom_error"
-    if "empty" in err_msg:
-        return "empty_reply"
     if "no tool " in err_msg:
         return "unknown_tool"
     if "must be a JSON object" in err_msg:
         return "bad_args"
     if " needs: " in err_msg:
         return "missing_args"
+    if err_msg.startswith("it was empty"):
+        return "empty_reply"
     return "bad_json"
 
 
@@ -241,33 +241,38 @@ def _shell_cmd(args):
     if not isinstance(args, dict):
         return ""
     v = args.get("command") or args.get("cmd")
-    return " ".join(str(v).split()) if isinstance(v, str) and v.strip() else ""
+    return v.strip() if isinstance(v, str) and v.strip() else ""
 
 
-def _is_new_user(messages, has_tools):
-    if not has_tools or not messages or messages[-1].get("role") != "user":
+def _is_new_user(messages):
+    if not messages or messages[-1].get("role") != "user":
         return False
     return AUTO_CONTINUE not in _text(messages[-1].get("content"), attachments=False)
 
 
 def _repeated_shell(messages, calls):
     """True when any shell command in `calls` repeats one already run earlier in `messages` (or in `calls`)."""
-    seen = set()
-    for m in messages:
-        if m.get("role") == "assistant":
-            for c in m.get("tool_calls") or []:
-                f = c.get("function") or {}
-                if f.get("name") in stats.SHELL_TOOLS:
-                    cmd = _shell_cmd(_args(f.get("arguments")))
-                    if cmd:
-                        seen.add(cmd)
-    for name, args in calls:
-        if name in stats.SHELL_TOOLS:
-            cmd = _shell_cmd(args)
-            if cmd:
-                if cmd in seen:
-                    return True
-                seen.add(cmd)
+    try:
+        seen = set()
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                for c in m.get("tool_calls") or []:
+                    if not isinstance(c, dict):
+                        continue
+                    f = c.get("function") or {}
+                    if isinstance(f, dict) and f.get("name") in stats.SHELL_TOOLS:
+                        cmd = _shell_cmd(_args(f.get("arguments")))
+                        if cmd:
+                            seen.add(cmd)
+        for name, args in calls:
+            if name in stats.SHELL_TOOLS:
+                cmd = _shell_cmd(args)
+                if cmd:
+                    if cmd in seen:
+                        return True
+                    seen.add(cmd)
+    except Exception:
+        return False
     return False
 
 
@@ -277,8 +282,6 @@ def answer(body, step=None, meta=None):
     tools = {} if body.get("tool_choice") == "none" else {
         t["function"]["name"]: t["function"] for t in body.get("tools") or []
         if t.get("type") == "function" and t["function"]["name"] != "skill"}
-    if meta is not None:
-        meta["new_user"] = _is_new_user(messages, bool(tools))
     if not tools:
         title = _title(messages)
         if title:
@@ -410,23 +413,24 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
         except BadRequest as e:
             return self._error(400, str(e))
-        t0, box, meta, logged = time.time(), {}, {"new_user": False, "outcome": "ok"}, [False]
+        t0, box = time.time(), {}
+        meta = {"new_user": _is_new_user(body["messages"]), "outcome": "ok"}
         step = uuid.uuid4().hex[:12]
 
         def log_done():
-            if logged[0]:
-                return
-            logged[0] = True
-            dt = time.time() - t0
-            if "err" in box:
-                outcome = "too_large" if box.get("code") == "context_length_exceeded" else "error"
-                stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
-                               outcome=outcome, seconds=dt)
-            else:
-                calls = box["ok"][1]
-                stats.log_step(body["model"], [n for n, _ in calls], step=step, new_user=meta["new_user"],
-                               repeated_shell=_repeated_shell(body["messages"], calls),
-                               outcome=meta["outcome"], seconds=dt)
+            try:
+                dt = time.time() - t0
+                if "err" in box:
+                    outcome = "too_large" if box.get("code") == "context_length_exceeded" else "error"
+                    stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
+                                   outcome=outcome, seconds=dt)
+                else:
+                    calls = box["ok"][1]
+                    stats.log_step(body["model"], [n for n, _ in calls], step=step, new_user=meta["new_user"],
+                                   repeated_shell=_repeated_shell(body["messages"], calls),
+                                   outcome=meta["outcome"], seconds=dt)
+            except Exception:
+                pass
 
         def work():
             try:
@@ -438,14 +442,13 @@ class Handler(BaseHTTPRequestHandler):
         th = threading.Thread(target=work, daemon=True)
         th.start()
         try:
-            (self._stream if body.get("stream") else self._whole)(body, th, box, log_done)
+            (self._stream if body.get("stream") else self._whole)(body, th, box)
         except OSError:     # OpenCode hung up (Esc): nothing left to tell it
             self.close_connection = True
-            if not logged[0]:
-                logged[0] = True
-                stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
-                               outcome="cancelled", seconds=time.time() - t0)
+            stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
+                           outcome="cancelled", seconds=time.time() - t0)
             return print("%s: cancelled after %.0fs" % (body["model"], time.time() - t0), flush=True)
+        log_done()
         what = box.get("err") or ", ".join(n for n, _ in box["ok"][1]) or "answer"
         print("%s: %s (%.0fs)" % (body["model"], what, time.time() - t0), flush=True)
 
@@ -457,9 +460,8 @@ class Handler(BaseHTTPRequestHandler):
         return [{"index": i, "id": "call_" + uuid.uuid4().hex[:12], "type": "function",
                  "function": {"name": n, "arguments": json.dumps(a, ensure_ascii=False)}} for i, (n, a) in enumerate(ok[1])]
 
-    def _whole(self, body, th, box, log_done):
+    def _whole(self, body, th, box):
         th.join()
-        log_done()
         if "err" in box:
             friendly = None if "code" in box else _friendly(box["err"])
             if friendly is None:
@@ -474,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
                          "model": body["model"], "usage": self._usage(ok),
                          "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if calls else "stop"}]})
 
-    def _stream(self, body, th, box, log_done):
+    def _stream(self, body, th, box):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -494,7 +496,6 @@ class Handler(BaseHTTPRequestHandler):
             th.join(KEEPALIVE)
             if th.is_alive():
                 send(": waiting for Gemini")
-        log_done()
         if "err" in box:
             friendly = None if "code" in box else _friendly(box["err"])
             if friendly is None:

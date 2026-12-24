@@ -1,9 +1,12 @@
 """Reading Gemini's reply: one reader, and what each caller makes of it: python3 tests/test_reply.py"""
-import glob, os, sys
+import atexit, glob, os, shutil, sys, tempfile
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import fuv_gemini as fg
-from fuv_gemini import parse, transport as T
+from fuv_gemini import config as _cfg, parse, transport as T
+_TEST_LOG_DIR = tempfile.mkdtemp(prefix="fuv-reply-test-")
+atexit.register(shutil.rmtree, _TEST_LOG_DIR, True)
+_cfg.REQUESTS_LOG = os.path.join(_TEST_LOG_DIR, "requests.jsonl")
 
 fails = []
 def ok(c, msg):

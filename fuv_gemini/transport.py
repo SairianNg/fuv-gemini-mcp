@@ -14,7 +14,8 @@ _CTX = threading.local()
 def request_context(caller=None, step=None, attempt=1, retry_reason=None):
     """Attach caller/step/retry metadata for the Gemini request(s) made inside this block."""
     prev = getattr(_CTX, "meta", None)
-    _CTX.meta = {"caller": caller, "step": step, "attempt": attempt, "retry_reason": retry_reason, "retried_401": False}
+    _CTX.meta = {"caller": caller, "step": step, "attempt": attempt, "retry_reason": retry_reason,
+                 "retried_401": False, "auth_phase": False}
     try:
         yield
     finally:
@@ -68,8 +69,13 @@ _open = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open
 
 def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
     """Open an authenticated Google request; on 401, forget the token, fetch a fresh one, and retry once."""
+    meta = getattr(_CTX, "meta", None)
     for retried in (False, True):
+        if meta is not None:
+            meta["auth_phase"] = True
         tok = _auth.token()
+        if meta is not None:
+            meta["auth_phase"] = False
         hdrs = dict(headers or {})
         hdrs["Authorization"] = "Bearer " + tok
         hdrs["x-goog-user-project"] = PROJECT
@@ -80,13 +86,12 @@ def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
                 return read(r)
         except urllib.error.HTTPError as e:
             if e.code == 401 and not retried:
-                meta = getattr(_CTX, "meta", None)
+                _auth.clear_token(tok)
                 if meta and meta.get("log_401"):
                     _stats.log_request(meta["caller"], meta.get("model"), "401", _time.monotonic() - t0,
                                        step=meta.get("step"), attempt=meta.get("attempt", 1),
                                        retry_reason=meta.get("retry_reason"))
                     meta["retried_401"] = True
-                _auth.clear_token(tok)
                 continue
             raise
 
@@ -115,6 +120,9 @@ def ask(question, session=None, web=False, model=None):
         try:
             chunks = _urlopen_auth(URL, 300, json.load, data=json.dumps(body).encode(), method="POST",
                                    headers={"Content-Type": "application/json"})
+            if isinstance(chunks, dict):
+                chunks = [chunks]
+            r = _read_reply(chunks)
         except urllib.error.HTTPError as e:
             _log_attempt(caller, model, _http_code_key(e.code), t0, step, 1, None, _CTX.meta["retried_401"])
             msg = e.read().decode(errors="replace")
@@ -124,15 +132,16 @@ def ask(question, session=None, web=False, model=None):
             except Exception:
                 pass
             raise RuntimeError("HTTP %s: %s" % (e.code, msg[:500]))
-        except Exception:
-            _log_attempt(caller, model, "network", t0, step, 1, None, _CTX.meta["retried_401"])
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead):
+            if not _CTX.meta["auth_phase"]:
+                _log_attempt(caller, model, "network", t0, step, 1, None, _CTX.meta["retried_401"])
             raise
-        retried_401 = _CTX.meta["retried_401"]
-    if isinstance(chunks, dict):
-        chunks = [chunks]
-    r = _read_reply(chunks)
-    res_code = "skipped" if (not r.text.strip() and r.skipped) else ("empty" if not r.text.strip() else "ok")
-    _log_attempt(caller, model, res_code, t0, step, 1, None, retried_401)
+        except Exception:
+            if not _CTX.meta["auth_phase"]:
+                _log_attempt(caller, model, "error", t0, step, 1, None, _CTX.meta["retried_401"])
+            raise
+        res_code = "skipped" if (not r.text.strip() and r.skipped) else ("empty" if not r.text.strip() else "ok")
+        _log_attempt(caller, model, res_code, t0, step, 1, None, _CTX.meta["retried_401"])
     sources, state, skipped = [], r.state, r.skipped
     for refs, _segments in r.grounding:
         for d in refs:
@@ -311,12 +320,17 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                     continue
                 raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
             except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead) as e:
-                _log_attempt(caller, model, "network", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                if not _CTX.meta["auth_phase"]:
+                    _log_attempt(caller, model, "network", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
                 if attempt < tries - 1:
                     reason = "network"
                     _time.sleep(10 * (attempt + 1))
                     continue
                 raise RuntimeError("network error after %d tries: %s" % (tries, e))
+            except Exception:
+                if not _CTX.meta["auth_phase"]:
+                    _log_attempt(caller, model, "error", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
+                raise
     return []
 
 
