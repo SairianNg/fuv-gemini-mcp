@@ -44,6 +44,23 @@ fuv-gemini clean SNAPSHOT_ID                             # delete this copy when
 From Claude Code or Codex, ask your agent to give Gemini a job. It uses `gemini_agent` to start one and
 `gemini_agent_result` to read the progress and the result.
 
+## Many jobs and saved notes
+
+Run a list of jobs from a JSONL file (one `{"id", "task", "dir"}` per line, up to 2 at a time):
+
+```bash
+fuv-gemini batch jobs.jsonl --parallel 2 --out results/
+```
+
+Keep short checked facts to pass into later jobs (`--notes NAME`):
+
+```bash
+fuv-gemini notes                          # list note files
+fuv-gemini notes myproj add "uses pytest" # add a fact
+fuv-gemini notes myproj                   # read numbered notes
+fuv-gemini notes myproj rm 1              # remove note 1
+```
+
 ## Good to know
 
 - **Jobs take minutes.** A step is 10 to 70 seconds. Two jobs run at a time, and the rest wait.

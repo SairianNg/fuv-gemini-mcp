@@ -10,7 +10,7 @@ terminal.
 | I want to… | Do this |
 | --- | --- |
 | Set it up | [Three steps](#set-it-up), below |
-| Ask a quick question | `fuv-gemini "your question"` |
+| Ask a quick question | `fuv-gemini "your question"` (or `fuv-gemini ask "..."`) |
 | Ask a follow-up | `fuv-gemini -c "your follow-up"` |
 | Search the web too | `fuv-gemini --web "your question"` |
 | Chat about a folder | `fuv-gemini chat --dir my-project` |
@@ -19,6 +19,7 @@ terminal.
 | Give Gemini a longer job | [Jobs guide](docs/JOBS.md) |
 | Find out what's wrong | `fuv-gemini doctor` |
 | See how many Gemini requests you use | `fuv-gemini stats` |
+| See every terminal command | `fuv-gemini help` |
 
 ## Rules
 
