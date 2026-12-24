@@ -330,10 +330,10 @@ try:
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and "another sign-in" not in wait_err.getvalue():
             time.sleep(0.05)
+        ok("another sign-in is already running" in wait_err.getvalue() and "300 s" in wait_err.getvalue()
+           and "login --remote" in wait_err.getvalue(),
+           "waiting on login lock announces it at once with wait time and --remote hint")
     wt.join(timeout=2.0)
-    ok("another sign-in is already running" in wait_err.getvalue() and "300 s" in wait_err.getvalue()
-       and "login --remote" in wait_err.getvalue(),
-       "waiting on login lock announces it at once with wait time and --remote hint")
 
     # 13c: SSH / remote terminal suggests --remote
     os.environ["SSH_CONNECTION"] = "10.0.0.1 54321 10.0.0.2 22"
@@ -372,6 +372,32 @@ try:
         ok(auth.auto_login("signing in", force=True) is True and attempts[0] == 2,
            "explicit login (force=True) runs during cooldown and clears it")
     ok(auth._LOGIN_COOLDOWN_UNTIL == 0.0, "successful login resets cooldown")
+
+    # remote recovery: if credentials.db updates while auto_login fails, token() picks it up and clears cooldown
+    auth._LOGIN_COOLDOWN_UNTIL = 0.0
+    auth.clear_token()
+    def _fail_after_remote(env):
+        os.utime(_rcred, (time.time() + 10,) * 2)
+        raise auth.subprocess.TimeoutExpired("gcloud", 300)
+    auth._run_login = _fail_after_remote
+    tok_calls = [0]
+    def _tok_after_remote():
+        tok_calls[0] += 1
+        return "" if tok_calls[0] == 1 else "tok-from-remote"
+    auth._print_token = _tok_after_remote
+    with contextlib.redirect_stderr(io.StringIO()):
+        got = auth.token()
+    ok(got == "tok-from-remote" and auth._LOGIN_COOLDOWN_UNTIL == 0.0,
+       "token() picks up remote sign-in after browser timeout and clears cooldown")
+
+    # prefetch_token clears cooldown when it finds a valid token
+    auth._LOGIN_COOLDOWN_UNTIL = time.monotonic() + 300
+    auth.clear_token()
+    auth._print_token = lambda: "tok-prefetched"
+    th = auth.prefetch_token()
+    if th:
+        th.join(timeout=2.0)
+    ok(auth._LOGIN_COOLDOWN_UNTIL == 0.0, "prefetch_token clears cooldown on valid token")
 finally:
     (auth.GCLOUD_DIR, auth._Lock, auth._run_login, auth._print_token,
      auth.subprocess.Popen, sys.stdin, auth.LOGIN_WAIT, auth.LOGIN_COOLDOWN) = _rkeep[:8]

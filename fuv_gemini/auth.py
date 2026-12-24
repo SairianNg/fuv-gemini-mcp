@@ -186,7 +186,7 @@ def phone_login():
         return False
     sys.stderr.write("fuv-gemini: open the link below on your phone or any browser, sign in with your FUV account,\n"
                      "then paste the code it shows here and press Enter (waits %d s).\n" % PHONE_WAIT)
-    p = subprocess.Popen(LOGIN_CMD + ["--no-launch-browser"], env=_desktop_env())
+    p = subprocess.Popen(LOGIN_CMD + ["--no-launch-browser"])
     try:
         code = p.wait(timeout=PHONE_WAIT)
     except subprocess.TimeoutExpired:
@@ -227,14 +227,18 @@ def token():
         signin = _signin_time()
         t = _cached_token(signin)
         if t:
+            _LOGIN_COOLDOWN_UNTIL = 0.0
             return t
         _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = "", 0.0, 0
         t = _print_token()
         if t:
             _LOGIN_COOLDOWN_UNTIL = 0.0
-        if not t and auto_login("not signed in"):
-            signin = _signin_time()
-            t = _print_token()
+        if not t:
+            if auto_login("not signed in") or _signin_time() != signin:
+                signin = _signin_time()
+                t = _print_token()
+                if t:
+                    _LOGIN_COOLDOWN_UNTIL = 0.0
         if not t:
             raise RuntimeError("Not signed in. Run: " + LOGIN_HINT)
         _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = t, _time.monotonic(), signin
@@ -244,14 +248,16 @@ def token():
 def prefetch_token():
     """Fetch the access token in a daemon background thread; never signs in, prints, or raises."""
     def _run():
-        global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN
+        global _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN, _LOGIN_COOLDOWN_UNTIL
         try:
             with _TOKEN_LOCK:
                 signin = _signin_time()
                 if _cached_token(signin):
+                    _LOGIN_COOLDOWN_UNTIL = 0.0
                     return
                 t = _print_token()
                 if t:
+                    _LOGIN_COOLDOWN_UNTIL = 0.0
                     _TOKEN, _TOKEN_AT, _TOKEN_SIGNIN = t, _time.monotonic(), signin
         except Exception:
             pass
