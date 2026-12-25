@@ -1,5 +1,5 @@
 """The terminal command fuv-gemini."""
-import difflib, json, os, subprocess, sys, urllib.error
+import difflib, json, os, subprocess, sys, tempfile, urllib.error
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -13,7 +13,7 @@ from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from . import auth as _auth
 from .auth import renew_if_old
-from .doctor import doctor
+from .doctor import doctor, serve_status
 from .batch import batch
 from .mcp import mcp
 from .notes import notes_call
@@ -148,7 +148,7 @@ def _agent_cmd(args):
     return
 
 
-COMMANDS = ("ask", "chat", "agent", "batch", "serve", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
+COMMANDS = ("ask", "chat", "agent", "batch", "serve", "opencode", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
 
 
 def _usage_hint(usage, raw_args):
@@ -182,6 +182,78 @@ def _clean_cmd(args, raw_args):
         return
     if not snap_clean(args[0]):
         sys.exit("fuv-gemini clean: snapshot not found: %s" % args[0])
+
+
+def _stop_proc(proc):
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def _opencode_cmd(args):
+    """Ensure fuv-gemini serve is running on PORT, run opencode, and stop serve on exit if we started it."""
+    port = PORT
+    usage = "usage: fuv-gemini opencode [--port %d] [--] [OPENCODE_ARGS...]" % PORT
+    if args[:1] == ["--port"]:
+        if len(args) < 2:
+            print(usage, file=sys.stderr)
+            return 1
+        try:
+            port = int(args[1])
+            if not 1 <= port <= 65535:
+                raise ValueError()
+        except ValueError:
+            print(usage, file=sys.stderr)
+            return 1
+        args = args[2:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    opencode_bin = _shutil.which("opencode")
+    if not opencode_bin:
+        print("fuv-gemini opencode: 'opencode' was not found on PATH. Install OpenCode first, then try again.", file=sys.stderr)
+        return 1
+    st = serve_status(port)
+    if st == "other":
+        print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
+              "Stop it or run: fuv-gemini opencode --port %d" % (port, port + 1), file=sys.stderr)
+        return 1
+    proc, log_fh = None, None
+    if st == "down":
+        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ)
+        env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        log_fh = tempfile.TemporaryFile()
+        proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)],
+                                stdin=subprocess.DEVNULL, stdout=log_fh, stderr=subprocess.STDOUT, env=env)
+        deadline = _time.monotonic() + 10.0
+        ready = False
+        while _time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            if serve_status(port) == "running":
+                ready = True
+                break
+            _time.sleep(0.1)
+        if not ready:
+            _stop_proc(proc)
+            log_fh.seek(0)
+            detail = log_fh.read().decode("utf-8", errors="replace").strip()
+            log_fh.close()
+            print("fuv-gemini opencode: failed to start fuv-gemini serve on port %d%s" % (
+                port, (": " + detail.splitlines()[-1]) if detail else ""), file=sys.stderr)
+            return 1
+    try:
+        return subprocess.run([opencode_bin] + list(args)).returncode
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        _stop_proc(proc)
+        if log_fh is not None:
+            log_fh.close()
 
 
 def _utf8_stdio():
@@ -328,6 +400,8 @@ def main():
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini serve: %s" % (" ".join(str(e).split()) or type(e).__name__))
+    if cmd == "opencode":
+        return sys.exit(_opencode_cmd(args[1:]))
     if cmd == "stats":
         args.pop(0)
         days = 7

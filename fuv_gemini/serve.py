@@ -214,10 +214,21 @@ def _friendly(err):
     """Turn a failure from answer() into a readable assistant reply, or None to keep it as an error."""
     if "PROMPT_TOO_LARGE" in err or err == "prompt is too long for this model":
         return None
+    if err.startswith("No FUV settings yet"):
+        return "\u26a0 " + err
     if err.startswith("network error"):
+        if "timed out" in err.lower() or "TimeoutError" in err:
+            return "\u26a0 Google took too long to respond (timed out). Send your message again, or switch to a faster model (Neon or Hydrogen)."
         return "\u26a0 fuv-gemini can't reach Google right now. Check your internet connection, then send your message again."
     if err.startswith("Not signed in") or re.match(r"HTTP 401\b", err):
         return "\u26a0 You're signed out of FUV. Run `fuv-gemini login` in a terminal, sign in in the browser, then send your message again."
+    if re.match(r"HTTP 403\b", err):
+        return "\u26a0 Your FUV account doesn't have access to Gemini Enterprise (HTTP 403). Contact FUV's Gemini Enterprise admin, or run `fuv-gemini doctor`."
+    if re.match(r"HTTP 429\b", err):
+        return "\u26a0 Gemini rate-limited this request (HTTP 429). Wait a moment and send your message again, or run `fuv-gemini doctor` if it keeps happening."
+    m = re.match(r"(HTTP 50[0234])\b", err)
+    if m:
+        return "\u26a0 Google's Gemini service returned a temporary server error (%s). Wait a moment and send your message again." % m.group(1)
     if "saved memories" in err:
         return "\u26a0 " + err
     return "\u26a0 fuv-gemini hit a problem: %s. If it keeps happening, run `fuv-gemini doctor` in a terminal." % err

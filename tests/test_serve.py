@@ -78,8 +78,13 @@ st, r = ask(RuntimeError("HTTP 429: slow down")); ok(st == 200 and r["choices"][
 
 for err, expect, label in [
     (RuntimeError("network error after 3 tries: down"), "can't reach Google", "network error"),
+    (RuntimeError("network error after 3 tries: timed out"), "took too long", "network timeout"),
+    (RuntimeError("No FUV settings yet. Get fuv-settings.json"), "No FUV settings yet", "no settings"),
     (RuntimeError("Not signed in. Run: fuv-gemini login"), "fuv-gemini login", "not signed in"),
     (RuntimeError("HTTP 401: expired"), "fuv-gemini login", "HTTP 401"),
+    (RuntimeError("HTTP 403: PERMISSION_DENIED"), "doesn't have access", "HTTP 403"),
+    (RuntimeError("HTTP 429: slow down"), "rate-limited", "HTTP 429"),
+    (RuntimeError("HTTP 503: unavailable"), "temporary server error (HTTP 503)", "HTTP 503"),
     (RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings"), "\u26a0 Gemini used saved memory", "saved memories"),
     (RuntimeError("boom"), "fuv-gemini hit a problem: boom", "other error"),
 ]:

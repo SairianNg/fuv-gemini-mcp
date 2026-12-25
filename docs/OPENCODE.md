@@ -5,13 +5,7 @@ first.
 
 ## Set it up
 
-**1. Start the server** and leave it running in its own terminal:
-
-```bash
-fuv-gemini serve
-```
-
-**2. Add this to `~/.config/opencode/opencode.json`** (or to `opencode.json` in one project):
+**1. Add this to `~/.config/opencode/opencode.json`** (or to `opencode.json` in one project):
 
 ```json
 {
@@ -37,7 +31,13 @@ fuv-gemini serve
 }
 ```
 
-**3. Start `opencode`** and pick a model with `/models`. Tested with OpenCode 1.18 and 2.5.
+**2. Start OpenCode** with the launcher (starts `fuv-gemini serve` automatically if it isn't running, and stops it when you exit):
+
+```bash
+fuv-gemini opencode
+```
+
+Or run `fuv-gemini serve` in its own terminal and start `opencode` separately. Pick a model with `/models`. Tested with OpenCode 1.18 and 2.5.
 
 Use **Neon** for everyday work. Carbon is not meant for daily use, and fuv-gemini reminds you when you run it.
 
@@ -86,3 +86,10 @@ OpenCode shortens a chat when it reaches about 218,000 tokens with the settings 
 
 With `serve` running, open <http://127.0.0.1:8799/v1/models>. It should list neon, carbon, argon and hydrogen. If not, run
 `fuv-gemini doctor`.
+
+If OpenCode retries with `ECONNREFUSED`:
+
+- **`fuv-gemini serve` isn't running** — launch with `fuv-gemini opencode`, or start `fuv-gemini serve` in another terminal.
+- **Port mismatch** — check that `baseURL` in `opencode.json` matches the port `serve` is listening on.
+- **`localhost` instead of `127.0.0.1`** — use `http://127.0.0.1:8799/v1` so OpenCode doesn't try IPv6 `::1`.
+- **Proxy env vars** — if `HTTP_PROXY` / `ALL_PROXY` is set, add `127.0.0.1,localhost` to `NO_PROXY`.

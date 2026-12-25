@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as td:
     with open(cfg, "w", encoding="utf-8") as f:
         f.write('{"api_url": "http://localhost:8799/v1"}\n')
     rc, out = run_doctor(editors=lambda: [("Zed", cfg)])
-    ok(rc == 0 and "points at 127.0.0.1:8799" in out and "does not" not in out, "doctor: localhost:PORT counts as pointing at serve")
+    ok(rc == 0 and "points at 127.0.0.1:8799" in out and "does not" not in out and "127.0.0.1:8799/v1" in out, "doctor: localhost:PORT counts as pointing at serve and warns about IPv6")
 
 # 8. CLI login and doctor argument parsing (with sign-in faked; never runs real gcloud)
 saved_auto = auth.auto_login

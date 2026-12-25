@@ -274,5 +274,90 @@ try:
 finally:
     shutil.rmtree(agent_tmp, ignore_errors=True)
 
+# 8. `fuv-gemini opencode` launcher (issue #35): starts serve if needed, reuses if running, stops on exit
+_old_which = cli._shutil.which
+_old_status = cli.serve_status
+_old_popen = cli.subprocess.Popen
+_old_run = cli.subprocess.run
+_old_sleep = cli._time.sleep
+try:
+    # 8a. missing opencode binary
+    cli._shutil.which = lambda name: None
+    r = run_cli(["opencode"])
+    ok(r["code"] == 1 and "not found on PATH" in r["err"], "opencode: errors clearly when opencode is not on PATH")
+
+    # 8b. invalid --port
+    cli._shutil.which = lambda name: "/usr/bin/opencode"
+    for bad_args in [["opencode", "--port"], ["opencode", "--port", "abc"], ["opencode", "--port", "70000"]]:
+        r = run_cli(bad_args)
+        ok(r["code"] == 1 and "usage: fuv-gemini opencode" in r["err"], "opencode: rejects bad port %r" % (bad_args,))
+
+    # 8c. another program on port
+    cli.serve_status = lambda port: "other"
+    r = run_cli(["opencode"])
+    ok(r["code"] == 1 and "another program" in r["err"], "opencode: refuses when another program owns the port")
+
+    # 8d. serve already running -> reuses it, does not spawn Popen, forwards args and exit code
+    popen_calls, run_calls = [], []
+    cli.serve_status = lambda port: "running"
+    cli.subprocess.Popen = lambda *a, **k: popen_calls.append((a, k))
+    def _fake_run(cmd, **k):
+        run_calls.append(cmd)
+        class _R:
+            returncode = 0
+        return _R()
+    cli.subprocess.run = _fake_run
+    r = run_cli(["opencode", "--", "--continue"])
+    ok(r["code"] == 0 and not popen_calls and run_calls == [["/usr/bin/opencode", "--continue"]],
+       "opencode: reuses running serve and forwards args")
+
+    # 8e. serve down -> spawns serve, waits for ready, runs opencode, terminates serve on exit
+    states = iter(["down", "down", "running"])
+    cli.serve_status = lambda port: next(states, "running")
+    cli._time.sleep = lambda s: None
+    events = []
+    class _FakeProc:
+        def __init__(self, cmd, **kw):
+            self.cmd = cmd
+            self.alive = True
+            events.append(("spawn", cmd))
+        def poll(self):
+            return None if self.alive else 0
+        def terminate(self):
+            events.append(("terminate",))
+            self.alive = False
+        def wait(self, timeout=None):
+            return 0
+        def kill(self):
+            events.append(("kill",))
+            self.alive = False
+    cli.subprocess.Popen = lambda cmd, **kw: _FakeProc(cmd, **kw)
+    run_calls.clear()
+    r = run_cli(["opencode", "--port", "8811", "my-project"])
+    ok(r["code"] == 0 and events[0][0] == "spawn" and "8811" in events[0][1]
+       and run_calls == [["/usr/bin/opencode", "my-project"]] and ("terminate",) in events,
+       "opencode: starts serve when down, waits until ready, runs opencode, stops serve on exit")
+
+    # 8f. serve exits immediately on startup -> reports error, never runs opencode
+    cli.serve_status = lambda port: "down"
+    class _DeadProc:
+        def __init__(self, cmd, stdout=None, **kw):
+            if stdout is not None:
+                stdout.write(b"fuv-gemini serve: No FUV settings yet\n")
+                stdout.flush()
+        def poll(self):
+            return 1
+    cli.subprocess.Popen = lambda cmd, **kw: _DeadProc(cmd, **kw)
+    run_calls.clear()
+    r = run_cli(["opencode"])
+    ok(r["code"] == 1 and "failed to start fuv-gemini serve" in r["err"] and "No FUV settings yet" in r["err"] and not run_calls,
+       "opencode: reports serve startup failure and does not launch opencode")
+finally:
+    cli._shutil.which = _old_which
+    cli.serve_status = _old_status
+    cli.subprocess.Popen = _old_popen
+    cli.subprocess.run = _old_run
+    cli._time.sleep = _old_sleep
+
 print("ALL PASS" if not fails else "FAILED: %d" % len(fails))
 sys.exit(1 if fails else 0)
