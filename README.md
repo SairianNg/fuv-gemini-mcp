@@ -38,6 +38,9 @@ terminal.
 - the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`)
 - `fuv-settings.json`, a private file you get from another FUV student
 - optional: Node 18 or newer, so Gemini can test web pages. Added it later? Run the installer again.
+- on Windows with OpenCode, recommended: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)
+  (`winget install Microsoft.PowerShell` or `scoop install pwsh`). The PowerShell that comes with Windows breaks some of
+  Gemini's commands. Restart OpenCode afterwards; it finds PowerShell 7 by itself.
 
 ### 1. Install
 
@@ -118,6 +121,7 @@ Run `fuv-gemini doctor` first.
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
 | `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` |
+| `The token '&&' is not a valid statement separator` in OpenCode | Install PowerShell 7 ([what you need](#set-it-up)), then restart OpenCode |
 
 ## More
 
