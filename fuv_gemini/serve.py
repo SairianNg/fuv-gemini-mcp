@@ -245,17 +245,72 @@ def _shell_cmd(args):
     return v.strip() if isinstance(v, str) and v.strip() else ""
 
 
-def _is_new_user(body, subagent=False):
-    """True when this step answers a message the person typed: not a tool result, OpenCode's automatic
-    "Continue", its request to summarise a long chat, or the task an agent gives a subagent."""
-    try:
-        last = body["messages"][-1]
-        if subagent or last.get("role") != "user":
-            return False
-        text = _text(last.get("content"), attachments=False)
-        return AUTO_CONTINUE not in text and not (not body.get("tools") and text.startswith(SUMMARISE))
-    except Exception:       # malformed messages: answer() reports them, counting must not
+# How the messages OpenCode writes itself begin. It sends them as "user" messages and nothing else marks them,
+# so when an update rewords one, it is counted as typed until it is added here.
+_AUTOMATIC = [(kind, re.compile(start)) for kind, start in (
+    ("background", r'<background-result kind="'),
+    ("summary", r"You MUST summarize the conversation above into a structured summary"),
+    ("summary", r"Update the existing checkpoint in the conversation above"),
+    ("summary", r"The previous response did not fill in the required summary template"),
+    ("after_summary", r"<conversation-checkpoint>"),
+    ("notice", r"<system-update>"),
+    ("notice", r"User requested that active blocking work be moved to the background\.\n\nBackgrounded work:"),
+    ("notice", r"The server restarted while you were working\. Continue from where you left off without repeating completed work\."),
+    ("notice", r"Instructions from: [^\n]+\.md\n"),
+    ("notice", r"The following shell command was executed by the user:\n"),
+    ("notice", r"The working directory has been changed to [^\n]+\.(\n|$)"),
+)]
+_PICTURE_NAME = re.compile(r"[^\s/\\]+\.(png|jpe?g|gif|webp|bmp)", re.I)
+
+
+def _message_kind(text, tools):
+    text = text.lstrip()
+    if AUTO_CONTINUE in text:
+        return "continue"
+    if not tools and text.startswith(SUMMARISE):
+        return "summary"
+    return next((kind for kind, start in _AUTOMATIC if start.match(text)), "typed")
+
+
+def _tool_picture(message, tool_text):
+    """True for a picture a tool returned: OpenCode sends it in a "user" message after the tool's result, with
+    at most the file's name: the one its `read` tool reports, or (from other tools) a bare picture file name.
+    Any other words were typed, even if the result has them too."""
+    parts = message.get("content")
+    if not isinstance(parts, list) or all(p.get("type") == "text" for p in parts):
         return False
+    words = [str(p.get("text") or "").strip() for p in parts if p.get("type") == "text"]
+    return all(not w or w.startswith("<system-update>") or _PICTURE_NAME.fullmatch(w)
+               or "read successfully: %s [" % w in tool_text for w in words)
+
+
+def _started_by(body, subagent=False):
+    """What this step answers, as one of stats.STEP_STARTS. "typed" means a message the person typed.
+    Several messages can arrive together, so everything since the last reply counts, not only the last one.
+    A summary request is never "typed": the message before it usually gets a step of its own. (When the chat
+    is so full that OpenCode must summarise first, it doesn't, and that message goes uncounted.)"""
+    try:
+        messages, tools, new = body["messages"], body.get("tools"), []
+        i = len(messages)
+        while i and messages[i - 1].get("role") in ("user", "system"):
+            i -= 1
+            if messages[i]["role"] == "user":
+                new.insert(0, messages[i])
+        end = i
+        while i and messages[i - 1].get("role") == "tool":
+            i -= 1
+        after_tool = i < end
+        tool_text = "\n".join(_text(m.get("content"), attachments=False) for m in messages[i:end])
+        if after_tool and new and _tool_picture(new[0], tool_text):
+            new = new[1:]
+        kinds = [_message_kind(_text(m.get("content"), attachments=False), tools) for m in new]
+        if kinds and kinds[-1] == "summary":
+            return "summary"
+        if "typed" in kinds:
+            return "subagent" if subagent else "typed"
+        return next((k for k in reversed(kinds) if k != "notice"), "tool" if after_tool else "notice" if kinds else "unknown")
+    except Exception:       # malformed messages: answer() reports them, counting must not
+        return "unknown"
 
 
 def _repeated_shell(messages, calls):
@@ -294,7 +349,7 @@ def answer(body, step=None, meta=None):
         title = _title(messages)
         if title:
             if meta is not None:
-                meta["outcome"] = "local_title"
+                meta.update(outcome="local_title", start="title")
             return title, [], 0, 0
     elif _after_final(messages):
         if meta is not None:
@@ -424,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
         except BadRequest as e:
             return self._error(400, str(e))
         t0, box = time.time(), {}
-        meta = {"new_user": _is_new_user(body, bool(self.headers.get("x-parent-session-id"))), "outcome": "ok"}
+        meta = {"start": _started_by(body, bool(self.headers.get("x-parent-session-id"))), "outcome": "ok"}
         step = uuid.uuid4().hex[:12]
 
         def log_done():
@@ -432,11 +487,11 @@ class Handler(BaseHTTPRequestHandler):
                 dt = time.time() - t0
                 if "err" in box:
                     outcome = "too_large" if box.get("code") == "context_length_exceeded" else "error"
-                    stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
+                    stats.log_step(body["model"], [], step=step, start=meta["start"],
                                    outcome=outcome, seconds=dt)
                 else:
                     calls = box["ok"][1]
-                    stats.log_step(body["model"], [n for n, _ in calls], step=step, new_user=meta["new_user"],
+                    stats.log_step(body["model"], [n for n, _ in calls], step=step, start=meta["start"],
                                    repeated_shell=_repeated_shell(body["messages"], calls),
                                    outcome=meta["outcome"], seconds=dt)
             except Exception:
@@ -455,7 +510,7 @@ class Handler(BaseHTTPRequestHandler):
             (self._stream if body.get("stream") else self._whole)(body, th, box)
         except OSError:     # OpenCode hung up (Esc): nothing left to tell it
             self.close_connection = True
-            stats.log_step(body["model"], [], step=step, new_user=meta["new_user"],
+            stats.log_step(body["model"], [], step=step, start=meta["start"],
                            outcome="cancelled", seconds=time.time() - t0)
             return print("%s: cancelled after %.0fs" % (body["model"], time.time() - t0), flush=True)
         log_done()
