@@ -184,7 +184,18 @@ def _clean_cmd(args, raw_args):
         sys.exit("fuv-gemini clean: snapshot not found: %s" % args[0])
 
 
+def _utf8_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main():
+    _utf8_stdio()
     args = sys.argv[1:]
     raw_args = list(args)
     if not args and sys.stdin.isatty():
