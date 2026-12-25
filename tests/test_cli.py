@@ -1,5 +1,5 @@
 """Offline tests for CLI command routing, ask, clean, and apply (issue #14)."""
-import contextlib, importlib, io, os, shutil, sys, tempfile
+import contextlib, importlib, io, os, shutil, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import cli
@@ -232,6 +232,47 @@ seen = []
 r = run_cli([], stdin_text="hello\n", isatty=False,
             ask_fn=lambda q, s=None, w=False, m=None: (seen.append(q) or ("ok", None)))
 ok(r["code"] == 0 and seen == ["hello\n"], "piped stdin asks Gemini")
+
+# 7. Non-ASCII replies (e.g. '≈', '→') do not crash when stdout/stderr default to cp1252 (issue #26)
+repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+env_cp1252 = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+env_cp1252["PYTHONIOENCODING"] = "cp1252"
+
+ask_code = (
+    "import sys; "
+    "sys.path.insert(0, %r); "
+    "from fuv_gemini import cli; "
+    "cli.ask = lambda *a, **k: ('about 5 \u2248 5.0 \u2192 ok', None); "
+    "sys.argv = ['fuv-gemini', 'ask', 'x']; "
+    "cli.main()"
+) % repo_root
+p_ask = subprocess.run([sys.executable, "-c", ask_code], capture_output=True, env=env_cp1252)
+out_ask = p_ask.stdout.decode("utf-8", "strict") if p_ask.returncode == 0 else ""
+ok(p_ask.returncode == 0 and "about 5 \u2248 5.0 \u2192 ok" in out_ask,
+   "ask writes UTF-8 reply under PYTHONIOENCODING=cp1252")
+
+agent_tmp = tempfile.mkdtemp(prefix="fuv-cli-agent-utf8-")
+try:
+    agent_code = (
+        "import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "from fuv_gemini import cli\n"
+        "cli.renew_if_old = lambda: None\n"
+        "def _fake_agent(task, folder, model, turns, progress=None, **kw):\n"
+        "    progress and progress('step \u2248 1')\n"
+        "    return {'result': 'final', 'model': 'neon', 'turns': 1, 'seconds': 1,\n"
+        "            'answer': 'about 5 \u2248 5.0 \u2264 6', 'files_read': ['a.py'], 'log': 'log.txt'}\n"
+        "cli.agent = _fake_agent\n"
+        "sys.argv = ['fuv-gemini', 'agent', '--dir', %r, 'x']\n"
+        "cli.main()\n"
+    ) % (repo_root, agent_tmp)
+    p_agent = subprocess.run([sys.executable, "-c", agent_code], capture_output=True, env=env_cp1252)
+    out_agent = p_agent.stdout.decode("utf-8", "strict") if p_agent.returncode == 0 else ""
+    err_agent = p_agent.stderr.decode("utf-8", "strict") if p_agent.returncode == 0 else ""
+    ok(p_agent.returncode == 0 and "about 5 \u2248 5.0 \u2264 6" in out_agent and "step \u2248 1" in err_agent,
+       "agent writes UTF-8 answer and progress under PYTHONIOENCODING=cp1252")
+finally:
+    shutil.rmtree(agent_tmp, ignore_errors=True)
 
 print("ALL PASS" if not fails else "FAILED: %d" % len(fails))
 sys.exit(1 if fails else 0)
