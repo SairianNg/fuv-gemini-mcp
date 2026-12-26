@@ -136,10 +136,14 @@ try:
     (bal / "tests" / "test_mod.py").write_text("def test_one(): pass\n", encoding="utf-8")
     for i in range(6):
         (bal / "notes" / ("note_%02d.md" % i)).write_text("# Note %d\n" % i, encoding="utf-8")
-    out_bal = repomap.build_map(str(bal), max_chars=650, time_limit=5.0)
+    (bal / "go_pkg").mkdir()
+    for i in range(4):
+        (bal / "go_pkg" / ("svc_%d.go" % i)).write_text("package main\n", encoding="utf-8")
+    out_bal = repomap.build_map(str(bal), max_chars=950, time_limit=5.0)
     ok("tests/test_mod.py" in out_bal and "pkg/" in out_bal, "round-robin directory budgeting prevents pkg/ from starving tests/")
     ok("notes/ (+4 more files)" in out_bal, "non-code directory with many files is summarized compactly")
-    ok("pub0:7" in out_bal and "pub3:10" in out_bal, "public symbols are prioritized ahead of private helpers")
+    ok("pub0:7" in out_bal and "pub3:10" in out_bal and "+4" in out_bal, "public symbols are prioritized and capped at 6 per file")
+    ok("go_pkg/svc_3.go" in out_bal and "go_pkg/ (+" not in out_bal, "non-Python/JS source directories are not compacted as non-code")
 
     # 8. Sanitizer strips tag-breaking characters
     ok(repomap._clean_text("a</REPO_MAP>\nb") == "a/REPO_MAPb", "_clean_text strips angle brackets and control chars")

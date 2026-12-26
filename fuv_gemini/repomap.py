@@ -16,6 +16,11 @@ _EXTRA_SKIP_DIRS = frozenset({
 _PY_EXT = frozenset({".py"})
 _JS_EXT = frozenset({".js", ".mjs", ".ts", ".tsx"})
 _CODE_EXT = _PY_EXT | _JS_EXT
+_SOURCE_EXT = _CODE_EXT | frozenset({
+    ".cjs", ".jsx", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp",
+    ".java", ".kt", ".cs", ".rb", ".php", ".swift", ".scala",
+    ".sh", ".bash", ".ps1", ".sql", ".css", ".scss", ".html", ".vue", ".svelte",
+})
 _TEXT_EXT = frozenset(config.PACK_EXT) | _CODE_EXT
 _ENTRYPOINTS = frozenset({
     "readme.md", "claude.md", "agents.md", "spec.md", "package.json", "pyproject.toml",
@@ -264,9 +269,8 @@ def _order_balanced(entries):
         if top and not has_code and len(items) > _NON_CODE_DIR_LIMIT:
             shown = [(_format_entry(r, n, s), 1) for r, n, s, _ in items[:_NON_CODE_DIR_LIMIT]]
             omitted = len(items) - _NON_CODE_DIR_LIMIT
-            safe_top = _red(_clean_text(top))
-            if safe_top:
-                shown.append(("%s/ (+%d more files)" % (safe_top, omitted), omitted))
+            safe_top = _red(_clean_text(top)) or "dir"
+            shown.append(("%s/ (+%d more files)" % (safe_top, omitted), omitted))
             queues.append(shown)
         else:
             queues.append([(_format_entry(r, n, s), 1) for r, n, s, _ in items])
@@ -370,7 +374,7 @@ def build_map(folder, *, max_chars=None, min_files=None, time_limit=None,
     entries = []
     parsed = 0
     for rel, full_path, ext, st in candidates:
-        is_code = ext in _CODE_EXT
+        is_code = ext in _SOURCE_EXT
         if parsed < files_max and ext in _TEXT_EXT and not (time_limit > 0 and (time.monotonic() - t0) > time_limit):
             n_lines, syms = _inspect_file(root_str, rel, full_path, ext, max_bytes, st=st)
             parsed += 1

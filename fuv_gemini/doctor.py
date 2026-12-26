@@ -34,7 +34,7 @@ def _check_google(tok):
         return False, "FIX  can't reach Google: check your internet connection"
 
 
-def _probe_serve(port):
+def probe_serve(port):
     """Probe 127.0.0.1:port (bypassing proxies) -> (status, repo_map_bool_or_None)."""
     url = "http://127.0.0.1:%d/v1/models" % port
     try:
@@ -60,12 +60,12 @@ def _probe_serve(port):
 
 def serve_status(port):
     """Check what is listening on 127.0.0.1:port (bypassing proxies): 'running', 'down', or 'other'."""
-    return _probe_serve(port)[0]
+    return probe_serve(port)[0]
 
 
 def serve_repo_map(port):
     """Return True/False if the running fuv-gemini serve on port reports X-Fuv-Repo-Map, else None."""
-    return _probe_serve(port)[1]
+    return probe_serve(port)[1]
 
 
 def _check_serve(port):
