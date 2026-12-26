@@ -200,6 +200,42 @@ ok(call(dict(B, model="gpt"))[0] == 400 and call({"model": "neon"})[0] == 400 an
 ok(not asked, "refused requests never reach Gemini")
 ok([x["id"] for x in json.loads(call(None, "/v1/models", "GET")[1])["data"]] == list(S.MODELS), "model list")
 ok(srv.server_address[0] == "127.0.0.1", "listens on this computer only")
+
+# --- opt-in repo map (issue #37): off by default, injected into <SYSTEM> when enabled
+_map_repo = _tempfile.mkdtemp(prefix="fuv-serve-map-")
+try:
+    os.makedirs(os.path.join(_map_repo, ".git"))
+    for _i in range(5):
+        with open(os.path.join(_map_repo, "mod%d.py" % _i), "w", encoding="utf-8") as _f:
+            _f.write("def fn_%d():\n    return %d\n" % (_i, _i))
+    _env_msgs = [
+        {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % _map_repo},
+        {"role": "user", "content": "inspect mod0.py"},
+    ]
+    _old_map_env = os.environ.pop("FUV_GEMINI_MAP", None)
+    try:
+        srv.repo_map = None
+        ask('{"final": "ok"}', messages=_env_msgs)
+        ok('<REPO_MAP root="' not in asked[0][0], "repo map: off by default in serve")
+        srv.repo_map = True
+        ask('{"final": "ok"}', messages=_env_msgs)
+        ok('<REPO_MAP root="' in asked[0][0] and "mod0.py (2L): fn_0:1" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
+        _ext_path = os.path.join(os.path.dirname(_map_repo), "other_repo", "x.py")
+        _ext_msgs = [
+            {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % _map_repo},
+            {"role": "user", "content": "edit %s" % _ext_path},
+        ]
+        ask('{"final": "ok"}', messages=_ext_msgs)
+        ok('<REPO_MAP root="' not in asked[0][0], "repo map: skipped when prompt targets an external path")
+        ask("plain", messages=_env_msgs, tools=[])
+        ok('<REPO_MAP root="' not in asked[0][0], "repo map: skipped when no tools are offered")
+    finally:
+        srv.repo_map = None
+        if _old_map_env is not None:
+            os.environ["FUV_GEMINI_MAP"] = _old_map_env
+finally:
+    _shutil.rmtree(_map_repo, ignore_errors=True)
+
 srv.shutdown()
 print("\n%d FAILED" % len(fails) if fails else "\nALL PASS")
 sys.exit(bool(fails))

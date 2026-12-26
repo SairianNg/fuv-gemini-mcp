@@ -433,6 +433,36 @@ try:
     run_calls.clear()
     r = run_cli(["opencode"])
     ok(r["code"] == 0 and seen_ports == [8822], "opencode: uses configured_port when --port is omitted")
+
+    # 8i. opencode --map passes --map to spawned serve
+    map_spawns = []
+    map_states = iter(["down", "running"])
+    cli.serve_status = lambda port: next(map_states, "running")
+    class _MapProc:
+        def __init__(self, cmd, **kw):
+            self.pid = 7171
+            self.alive = True
+            map_spawns.append(cmd)
+        def poll(self): return None if self.alive else 0
+        def terminate(self): self.alive = False
+        def wait(self, timeout=None): self.alive = False; return 0
+        def kill(self): self.alive = False
+    cli.subprocess.Popen = lambda cmd, **kw: _MapProc(cmd, **kw)
+    r = run_cli(["opencode", "--map", "--port=8833", "--", "--continue"])
+    ok(r["code"] == 0 and map_spawns and "--map" in map_spawns[0] and "8833" in map_spawns[0],
+       "opencode --map: forwards --map and --port to spawned serve")
+    cli.serve_status = lambda port: "running"
+    r_reuse_map = run_cli(["opencode", "--map"])
+    ok(r_reuse_map["code"] == 0 and "reusing already-running" in r_reuse_map["err"],
+       "opencode --map: warns when reusing an already-running serve")
+
+    # 9. `fuv-gemini map` command prints <REPO_MAP> for a git repo
+    r = run_cli(["map", "--dir", repo_root])
+    expected_root = '<REPO_MAP root="%s">' % os.path.basename(os.path.abspath(repo_root))
+    ok(r["code"] == 0 and expected_root in r["out"] and "</REPO_MAP>" in r["out"],
+       "map: prints <REPO_MAP> for a git repo")
+    r_bad = run_cli(["map", "--bad"])
+    ok(r_bad["code"] != 0 and "usage: fuv-gemini map" in (r_bad["exit"] + r_bad["err"]), "map: rejects unknown flags")
 finally:
     cli._shutil.which = _old_which
     cli.serve_status = _old_status

@@ -73,6 +73,25 @@ Windows and macOS can read text in pictures already. On Linux, install `tesserac
 pictures that aren't PNG. This has only been tested on Windows so far. Saved pictures are deleted the next time the
 server starts, once they're a day old.
 
+## Opt-in repo map
+
+By default, `fuv-gemini serve` never reads your project files on its own. To test whether a static repository outline reduces discovery turns (`glob` / `grep` / `read`), turn on the opt-in repo map:
+
+```bash
+fuv-gemini opencode --map
+# or
+fuv-gemini serve --map
+# or set FUV_GEMINI_MAP=1
+```
+
+To preview the exact `<REPO_MAP>` block that `serve` sends for a git repository, run:
+
+```bash
+fuv-gemini map [--dir DIR]
+```
+
+`fuv-gemini stats` records whether each step had the repo map enabled so you can compare `steps/msg` with and without `--map`.
+
 ## Long chats
 
 OpenCode shortens a chat when it reaches about 218,000 tokens with the settings above.

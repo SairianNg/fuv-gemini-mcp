@@ -8,6 +8,7 @@ from .transport import ask, list_models
 from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
+from .repomap import build_map
 from .serve import PORT, serve
 from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
@@ -149,7 +150,7 @@ def _agent_cmd(args):
     return
 
 
-COMMANDS = ("ask", "chat", "agent", "batch", "serve", "opencode", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
+COMMANDS = ("ask", "chat", "agent", "batch", "serve", "opencode", "map", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
 
 
 def _usage_hint(usage, raw_args):
@@ -225,23 +226,31 @@ def _with_no_proxy(env):
 
 def _opencode_cmd(args):
     """Ensure fuv-gemini serve is running on PORT, run opencode, and stop serve on exit if we started it."""
-    port = None
-    usage = "usage: fuv-gemini opencode [--port %d] [--] [OPENCODE_ARGS...]" % PORT
-    if args and (args[0] == "--port" or args[0].startswith("--port=")):
-        raw = args[0].split("=", 1)[1] if "=" in args[0] else (args[1] if len(args) >= 2 else "")
-        step = 1 if "=" in args[0] else 2
-        try:
-            port = int(raw)
-            if not 1 <= port <= 65535:
-                raise ValueError()
-        except ValueError:
-            print(usage, file=sys.stderr)
-            return 1
-        args = args[step:]
+    port, use_map = None, False
+    usage = "usage: fuv-gemini opencode [--port %d] [--map] [--] [OPENCODE_ARGS...]" % PORT
+    args = list(args)
+    while args:
+        if args[0] == "--":
+            args = args[1:]
+            break
+        if args[0] == "--map":
+            use_map = True
+            args = args[1:]
+        elif args[0] == "--port" or args[0].startswith("--port="):
+            raw = args[0].split("=", 1)[1] if "=" in args[0] else (args[1] if len(args) >= 2 else "")
+            step = 1 if "=" in args[0] else 2
+            try:
+                port = int(raw)
+                if not 1 <= port <= 65535:
+                    raise ValueError()
+            except ValueError:
+                print(usage, file=sys.stderr)
+                return 1
+            args = args[step:]
+        else:
+            break
     if port is None:
         port = configured_port(PORT)
-    if args[:1] == ["--"]:
-        args = args[1:]
     opencode_bin = _shutil.which("opencode")
     if not opencode_bin:
         print("fuv-gemini opencode: 'opencode' was not found on PATH. Install OpenCode first, then try again.", file=sys.stderr)
@@ -251,6 +260,9 @@ def _opencode_cmd(args):
         print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
               "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
+    if use_map and st == "running":
+        print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d; "
+              "--map only applies when starting serve (restart serve with --map to enable it)." % port, file=sys.stderr)
     proc, log_fh = None, None
     try:
         if st == "down":
@@ -264,7 +276,8 @@ def _opencode_cmd(args):
                 popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             else:
                 popen_kw["start_new_session"] = True
-            proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)], **popen_kw)
+            serve_cmd = [sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)] + (["--map"] if use_map else [])
+            proc = subprocess.Popen(serve_cmd, **popen_kw)
             deadline = _time.monotonic() + 10.0
             ready = False
             while _time.monotonic() < deadline:
@@ -428,19 +441,41 @@ def main():
             sys.exit("fuv-gemini agent: %s" % (" ".join(str(e).split()) or type(e).__name__))
     if cmd == "serve":
         args.pop(0)
-        port = PORT
+        port, use_map = PORT, None
+        usage = "usage: fuv-gemini serve [--port %d] [--map]" % PORT
         try:
-            if args[:1] == ["--port"] and len(args) == 2:
-                port = int(args[1])
-            elif args:
-                raise ValueError("usage: fuv-gemini serve [--port %d]" % PORT)
-            return serve(port)
+            while args:
+                f = args.pop(0)
+                if f == "--map":
+                    use_map = True
+                elif f == "--port" and args:
+                    port = int(args.pop(0))
+                elif f.startswith("--port="):
+                    port = int(f.split("=", 1)[1])
+                else:
+                    raise ValueError(usage)
+            if not 1 <= port <= 65535:
+                raise ValueError(usage)
+            return serve(port, repo_map=use_map)
         except Exception as e:
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini serve: %s" % (" ".join(str(e).split()) or type(e).__name__))
     if cmd == "opencode":
         return sys.exit(_opencode_cmd(args[1:]))
+    if cmd == "map":
+        args.pop(0)
+        folder = "."
+        usage = "usage: fuv-gemini map [--dir DIR]"
+        if args[:1] == ["--dir"] and len(args) == 2:
+            folder = args[1]
+        elif args:
+            sys.exit(_usage_hint(usage, raw_args))
+        out = build_map(folder)
+        if not out:
+            sys.exit("fuv-gemini map: no git repository map for %s (requires a git repo with at least 5 eligible files)" % folder)
+        print(out)
+        return
     if cmd == "stats":
         args.pop(0)
         days = 7

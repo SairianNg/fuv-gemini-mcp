@@ -72,6 +72,7 @@ anything outside the job's folder or copy.
 | `pack` | files or folders opened whole before turn 1; folder files over 200K chars skipped. Left out: the whole `dir` is opened when it fits (read jobs up to 90% of WORKSPACE, write jobs up to 75%), else it reads as it goes; `[]` (CLI `--no-pack`) turns it off. Over 90% it reads as it goes instead of failing | no turns spent reading: read jobs 1 turn and about 35 s instead of 4 turns and about 80 s |
 | Reply parsing | strict JSON, then raw newlines in strings and unknown `\x` escapes are accepted | 5 of 6 big "broken" writes (8 Dec) were whole replies with these slips |
 | Transcript | old write payloads dropped after 2 turns; oldest reads dropped past 40,000 chars | speed and focus |
+| Repo map (opt-in) | `FUV_GEMINI_MAP=1` or `--map`; git repos only; max 1,000 scanned entries, 200 parsed files, 100 KB per file, 2,400 chars (~600 tokens), 250 ms scan cutoff; skips repos with <5 files | gives OpenCode file paths and top-level symbol line numbers without extra Gemini requests, while keeping OpenCode file permissions off by default |
 | Notes | up to 3 names + `general`; 6,000 chars per file | resent every step |
 | Preload | up to 4 files | |
 | `web` + `write` | never in one job | web text must not steer edits |

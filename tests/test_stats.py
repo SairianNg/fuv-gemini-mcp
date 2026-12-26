@@ -427,10 +427,25 @@ try:
     ok("PRIVATE" not in raw and "background-result" not in raw, "no message text in the log")
     stats.log_step("neon", [], step="s", start="PRIVATE-4", log_path=log_path)
     ok(stats.read_entries(log_path)[-1]["start"] == "unknown", "a start that isn't on the list is logged as unknown")
+
     ok(stats.summarize([{"kind": "step", "ts": 1.0, "new_user": True}])["user_messages"] == 1, "older log entries still count")
     stats.log_request("web_search", "neon", "ok", 0.2)
     ok("Requests: 6 (5 from OpenCode)  |  User messages: 1  |  Requests/message: 5.00" in stats.format_stats(log_path=log_path),
        "the report shows the requests its ratio uses")
+
+    # 10f3. repo_map boolean is logged and summarized for A/B comparison
+    open(log_path, "w").close()
+    stats.log_step("neon", ["read"], step="m1", start="typed", repo_map=True, log_path=log_path)
+    stats.log_step("neon", [], step="m2", start="tool", repo_map=True, log_path=log_path)
+    stats.log_step("neon", [], step="sum1", start="summary", repo_map=False, log_path=log_path)
+    stats.log_step("neon", ["glob"], step="u1", start="typed", repo_map=False, log_path=log_path)
+    stats.log_step("neon", ["grep"], step="u2", start="tool", repo_map=False, log_path=log_path)
+    stats.log_step("neon", [], step="u3", start="tool", repo_map=False, log_path=log_path)
+    sm = stats.summarize(stats.read_entries(log_path))
+    fmt = stats.format_stats(log_path=log_path, days=7)
+    ok(sm["mapped_steps"] == 2 and sm["mapped_user_messages"] == 1 and sm["unmapped_steps"] == 3 and sm["unmapped_user_messages"] == 1
+       and "Repo map: on=2 steps (2.00/msg)  |  off=3 steps (3.00/msg)" in fmt,
+       "repo_map flag is summarized and formatted for A/B comparison")
 
     # 10g. Malformed messages still get an answer over HTTP
     for bad in (["x"], [None], [{"role": "user", "content": 5}]):
