@@ -1,5 +1,5 @@
 """Offline tests for CLI command routing, ask, clean, and apply (issue #14)."""
-import contextlib, importlib, io, os, shutil, subprocess, sys, tempfile
+import contextlib, importlib, io, os, re, shutil, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import cli
@@ -277,13 +277,17 @@ finally:
 # 8. `fuv-gemini opencode` launcher (issue #35): starts serve if needed, reuses if running, stops on exit
 _old_which = cli._shutil.which
 _old_status = cli.serve_status
+_old_probe = cli.probe_serve
 _old_cfg_port = cli.configured_port
 _old_popen = cli.subprocess.Popen
 _old_run = cli.subprocess.run
 _old_sleep = cli._time.sleep
 _old_killpg = getattr(cli.os, "killpg", None)
+_old_map_env = os.environ.pop("FUV_GEMINI_MAP", None)
 try:
     cli.configured_port = lambda default=None, files=None: default
+    _probe_rmap = [False]
+    cli.probe_serve = lambda port: (cli.serve_status(port), _probe_rmap[0])
     # 8a. missing opencode binary
     cli._shutil.which = lambda name: None
     r = run_cli(["opencode"])
@@ -452,21 +456,50 @@ try:
     ok(r["code"] == 0 and map_spawns and "--map" in map_spawns[0] and "8833" in map_spawns[0],
        "opencode --map: forwards --map and --port to spawned serve")
     cli.serve_status = lambda port: "running"
+    _probe_rmap[0] = False
     r_reuse_map = run_cli(["opencode", "--map"])
-    ok(r_reuse_map["code"] == 0 and "reusing already-running" in r_reuse_map["err"],
-       "opencode --map: warns when reusing an already-running serve")
+    ok(r_reuse_map["code"] == 0 and "without --map" in r_reuse_map["err"],
+       "opencode --map: warns when reusing a running serve without --map")
+    _probe_rmap[0] = None
+    r_reuse_unk = run_cli(["opencode", "--map"])
+    ok(r_reuse_unk["code"] == 0 and "could not confirm" in r_reuse_unk["err"],
+       "opencode --map: notes unknown mode when older serve lacks X-Fuv-Repo-Map")
+    _probe_rmap[0] = True
+    r_reuse_ok = run_cli(["opencode", "--map"])
+    ok(r_reuse_ok["code"] == 0 and not r_reuse_ok["err"],
+       "opencode --map: no warning when reused serve already has --map")
+    r_reuse_off = run_cli(["opencode"])
+    ok(r_reuse_off["code"] == 0 and "with --map enabled" in r_reuse_off["err"] and "FUV_GEMINI_MAP" in r_reuse_off["err"],
+       "opencode: warns when reusing a running serve that has --map enabled")
+    os.environ["FUV_GEMINI_MAP"] = "1"
+    try:
+        r_env_match = run_cli(["opencode"])
+        ok(r_env_match["code"] == 0 and not r_env_match["err"],
+           "opencode: FUV_GEMINI_MAP=1 matches running serve with --map without false warning")
+        _probe_rmap[0] = False
+        r_env_mismatch = run_cli(["opencode"])
+        ok(r_env_mismatch["code"] == 0 and "without --map" in r_env_mismatch["err"],
+           "opencode: FUV_GEMINI_MAP=1 warns when reusing serve without --map")
+    finally:
+        os.environ.pop("FUV_GEMINI_MAP", None)
+    _probe_rmap[0] = False
 
     # 9. `fuv-gemini map` command prints <REPO_MAP> for a git repo
     r = run_cli(["map", "--dir", repo_root])
     expected_root = '<REPO_MAP root="%s">' % os.path.basename(os.path.abspath(repo_root))
     ok(r["code"] == 0 and expected_root in r["out"] and "</REPO_MAP>" in r["out"],
        "map: prints <REPO_MAP> for a git repo")
+    r = run_cli(["map", "--dir", repo_root, "where is", "grid_size"])
+    ok(r["code"] == 0 and re.search(r"vision\.py:\d+-\d+ grid_size", r["out"]), "map: shows the best matches for a question")
     r_bad = run_cli(["map", "--bad"])
     ok(r_bad["code"] != 0 and "usage: fuv-gemini map" in (r_bad["exit"] + r_bad["err"]), "map: rejects unknown flags")
 finally:
     cli._shutil.which = _old_which
     cli.serve_status = _old_status
+    cli.probe_serve = _old_probe
     cli.configured_port = _old_cfg_port
+    if _old_map_env is not None:
+        os.environ["FUV_GEMINI_MAP"] = _old_map_env
     cli.subprocess.Popen = _old_popen
     cli.subprocess.run = _old_run
     cli._time.sleep = _old_sleep

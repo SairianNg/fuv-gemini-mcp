@@ -14,8 +14,9 @@ def ok(cond, msg):
 
 
 class _FakeResp:
-    def __init__(self, payload):
+    def __init__(self, payload, headers=None):
         self._raw = json.dumps(payload).encode()
+        self.headers = headers or {}
     def read(self): return self._raw
     def __enter__(self): return self
     def __exit__(self, *exc): return False
@@ -204,6 +205,22 @@ finally:
         os.environ["FUV_GEMINI_AUTO_LOGIN"] = saved_env
 
 ok(auth.LOGIN_HINT == "fuv-gemini login", "auth.LOGIN_HINT is 'fuv-gemini login'")
+
+# 10. probe_serve / serve_repo_map parses X-Fuv-Repo-Map header ('1', '0', missing, other, down)
+_saved_lo = D._local_open
+try:
+    D._local_open = lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}, {"X-Fuv-Repo-Map": "1"})
+    ok(D.probe_serve(8799) == ("running", True) and D.serve_repo_map(8799) is True, "probe_serve: parses X-Fuv-Repo-Map: 1")
+    D._local_open = lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}, {"X-Fuv-Repo-Map": "0"})
+    ok(D.probe_serve(8799) == ("running", False) and D.serve_repo_map(8799) is False, "probe_serve: parses X-Fuv-Repo-Map: 0")
+    D._local_open = lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]})
+    ok(D.probe_serve(8799) == ("running", None) and D.serve_repo_map(8799) is None, "probe_serve: returns None when header missing")
+    D._local_open = lambda url, timeout=0: _FakeResp({"data": [{"id": "other"}]}, {"X-Fuv-Repo-Map": "1"})
+    ok(D.probe_serve(8799) == ("other", None), "probe_serve: ignores header for non-fuv server")
+    D._local_open = lambda url, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("refused"))
+    ok(D.probe_serve(8799) == ("down", None), "probe_serve: returns ('down', None) on connection error")
+finally:
+    D._local_open = _saved_lo
 
 print("\n%d FAILED" % len(fails) if fails else "\nALL PASS")
 sys.exit(bool(fails))
