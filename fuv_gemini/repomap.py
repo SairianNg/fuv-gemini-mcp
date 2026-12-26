@@ -467,7 +467,8 @@ def targets_external_path(messages, workspace_dir):
         break
     if not latest:
         return False
-    found = _ABS_WIN.findall(latest) + _ABS_POSIX.findall(latest)
+    # /api/users is a web address unless the disk has an /api folder
+    found = _ABS_WIN.findall(latest) + [p for p in _ABS_POSIX.findall(latest) if os.path.isdir("/" + p.split("/")[1])]
     for raw in found:
         cleaned = raw.rstrip(".,:;!?)")
         try:

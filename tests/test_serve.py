@@ -226,7 +226,7 @@ try:
         srv.repo_map = True
         ok(_models_rmap_hdr() == "1", "GET /v1/models reports X-Fuv-Repo-Map: 1 when on")
         ask('{"final": "ok"}', messages=_env_msgs)
-        ok('<REPO_MAP root="' in asked[0][0] and "mod0.py (2L): fn_0:1" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
+        ok('<REPO_MAP root="' in asked[0][0] and "mod0.py" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
         _ext_path = os.path.join(os.path.dirname(_map_repo), "other_repo", "x.py")
         _ext_msgs = [
             {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % _map_repo},

@@ -75,7 +75,7 @@ server starts, once they're a day old.
 
 ## Opt-in repo map
 
-By default, `fuv-gemini serve` never reads your project files on its own. To test whether a static repository outline reduces discovery turns (`glob` / `grep` / `read`), turn on the opt-in repo map:
+By default, `fuv-gemini serve` never reads your project files on its own. The opt-in repo map saves discovery turns (`glob` / `grep` / `read`): with each step it sends a short file tree, the functions that best match the words of your last messages, and the code of up to 4 of them. A new project that is still tiny (up to 8 text files, 16 KB together) is sent whole. The matching runs on your computer and costs no Gemini requests:
 
 ```bash
 fuv-gemini opencode --map
@@ -84,10 +84,12 @@ fuv-gemini serve --map
 # or set FUV_GEMINI_MAP=1
 ```
 
-To preview the exact `<REPO_MAP>` block that `serve` sends for a git repository, run:
+With the map on, that code goes to Gemini without OpenCode asking you first. This includes a folder without git if it has at most 300 files, so don't start OpenCode with the map on in a folder of private documents. Secret files (`.env`, keys) are never included. Leave the map off for a project whose code Gemini shouldn't see unasked.
+
+To preview the exact `<REPO_MAP>` block that `serve` sends for a request, run:
 
 ```bash
-fuv-gemini map [--dir DIR]
+fuv-gemini map [--dir DIR] "what you would ask"
 ```
 
 `fuv-gemini stats` records whether each step had the repo map enabled so you can compare `steps/msg` with and without `--map`.

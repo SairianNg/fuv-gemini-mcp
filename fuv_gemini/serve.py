@@ -5,7 +5,7 @@ reply back into text or tool calls. OpenCode runs the tools itself, with its own
 Only this computer can connect, and web pages are refused: the server spends your FUV licence."""
 import json, re, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from . import ocfg, pictures, repomap, stats, transport
+from . import askmap, ocfg, pictures, repomap, stats, transport
 from .auth import prefetch_token
 from .config import CARBON_NOTE, is_carbon
 from .parse import _parse
@@ -355,10 +355,10 @@ def _repeated_shell(messages, calls):
 def _repo_map_for(messages, tools, header_folder=None, enabled=None):
     if not tools or not repomap.map_enabled(enabled):
         return ""
-    ws_dir, is_git = repomap.extract_workspace(messages, header_folder=header_folder)
-    if not ws_dir or not is_git or repomap.targets_external_path(messages, ws_dir):
+    ws_dir, _ = repomap.extract_workspace(messages, header_folder=header_folder)
+    if not ws_dir or repomap.targets_external_path(messages, ws_dir):
         return ""
-    return repomap.build_map(ws_dir)
+    return askmap.build(ws_dir, askmap.query_of(messages))
 
 
 def answer(body, step=None, meta=None, header_folder=None, map_enabled=None):

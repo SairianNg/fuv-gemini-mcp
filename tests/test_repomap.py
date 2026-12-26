@@ -169,9 +169,11 @@ try:
     ok(repomap.targets_external_path(msgs_ext, str(repo)), "detects absolute path outside workspace root")
     msgs_posix_ext = [
         {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},
-        {"role": "user", "content": "inspect /workspace/other/app.py"},
+        {"role": "user", "content": "inspect /%s/other/app.py" % Path(tmp).as_posix().split("/", 1)[1]},
     ]
-    ok(repomap.targets_external_path(msgs_posix_ext, str(repo)), "detects arbitrary POSIX absolute path outside workspace")
+    ok(repomap.targets_external_path(msgs_posix_ext, str(repo)), "detects a POSIX absolute path outside workspace")
+    ok(not repomap.targets_external_path([msgs_posix_ext[0], {"role": "user", "content": "add a route /api-v9/users/list"}], str(repo)),
+       "a web address is not an outside path")
 
     msgs_in = [
         {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},

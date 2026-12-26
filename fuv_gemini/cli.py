@@ -8,7 +8,8 @@ from .transport import ask, list_models
 from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
-from .repomap import build_map, map_enabled
+from .askmap import build as build_map
+from .repomap import map_enabled
 from .serve import PORT, serve
 from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
@@ -474,14 +475,14 @@ def main():
     if cmd == "map":
         args.pop(0)
         folder = "."
-        usage = "usage: fuv-gemini map [--dir DIR]"
-        if args[:1] == ["--dir"] and len(args) == 2:
-            folder = args[1]
-        elif args:
+        usage = 'usage: fuv-gemini map [--dir DIR] ["what you would ask"]'
+        if args[:1] == ["--dir"] and len(args) > 1:
+            folder, args = args[1], args[2:]
+        if args[:1] and args[0].startswith("-"):
             sys.exit(_usage_hint(usage, raw_args))
-        out = build_map(folder)
+        out = build_map(folder, [" ".join(args)])
         if not out:
-            sys.exit("fuv-gemini map: no git repository map for %s (requires a git repo with at least 5 eligible files)" % folder)
+            sys.exit("fuv-gemini map: no map for %s (it needs at least one file that isn't secret; without git, at most 300 files; never your home folder or a whole drive)" % folder)
         print(out)
         return
     if cmd == "stats":

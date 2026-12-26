@@ -1,5 +1,5 @@
 """Offline tests for CLI command routing, ask, clean, and apply (issue #14)."""
-import contextlib, importlib, io, os, shutil, subprocess, sys, tempfile
+import contextlib, importlib, io, os, re, shutil, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import cli
@@ -489,6 +489,8 @@ try:
     expected_root = '<REPO_MAP root="%s">' % os.path.basename(os.path.abspath(repo_root))
     ok(r["code"] == 0 and expected_root in r["out"] and "</REPO_MAP>" in r["out"],
        "map: prints <REPO_MAP> for a git repo")
+    r = run_cli(["map", "--dir", repo_root, "where is", "grid_size"])
+    ok(r["code"] == 0 and re.search(r"vision\.py:\d+-\d+ grid_size", r["out"]), "map: shows the best matches for a question")
     r_bad = run_cli(["map", "--bad"])
     ok(r_bad["code"] != 0 and "usage: fuv-gemini map" in (r_bad["exit"] + r_bad["err"]), "map: rejects unknown flags")
 finally:

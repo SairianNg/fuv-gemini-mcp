@@ -10,7 +10,7 @@ from fuv_gemini.skills import SKILLS
 # A module imports from its own layer or the ones before it, never from a later one.
 LAYERS = (
     ("base", "config parse jobspec ocfg"),
-    ("local", "auth rules notes snapshot apply vision stats repomap"),
+    ("local", "auth rules notes snapshot apply vision stats repomap askmap"),
     ("gemini", "transport"),
     ("job parts", "checks context skills tools pictures"),
     ("job", "loop"),
