@@ -281,6 +281,7 @@ _old_cfg_port = cli.configured_port
 _old_popen = cli.subprocess.Popen
 _old_run = cli.subprocess.run
 _old_sleep = cli._time.sleep
+_old_killpg = getattr(cli.os, "killpg", None)
 try:
     cli.configured_port = lambda default=None, files=None: default
     # 8a. missing opencode binary
@@ -350,6 +351,8 @@ try:
         def kill(self):
             events.append(("kill",))
             self.alive = False
+    if _old_killpg is not None:
+        cli.os.killpg = lambda pid, sig: events.append(("killpg", pid, sig))
     cli.subprocess.Popen = lambda cmd, **kw: _FakeProc(cmd, **kw)
     run_calls.clear()
     r = run_cli(["opencode", "--port=8811", "my-project"])
@@ -359,6 +362,8 @@ try:
     def _was_stopped(pid_str):
         if sys.platform == "win32":
             return any(os.path.isabs(c[0][0]) and c[0][0].lower().endswith("taskkill.exe") and pid_str in c[0] for c in run_calls)
+        if _old_killpg is not None:
+            return any(e[0] == "killpg" and str(e[1]) == pid_str for e in events)
         return ("terminate",) in events
     stopped = _was_stopped("4242")
     idx_ready = events.index(("status", "running"))
@@ -435,6 +440,8 @@ finally:
     cli.subprocess.Popen = _old_popen
     cli.subprocess.run = _old_run
     cli._time.sleep = _old_sleep
+    if _old_killpg is not None:
+        cli.os.killpg = _old_killpg
 
 print("ALL PASS" if not fails else "FAILED: %d" % len(fails))
 sys.exit(1 if fails else 0)
