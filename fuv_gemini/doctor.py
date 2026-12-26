@@ -1,12 +1,13 @@
 """fuv-gemini doctor: read-only check of settings, gcloud, sign-in, Google, serve, and editor configs."""
 import json, os, shutil, socket, sys, urllib.error, urllib.request
-from . import auth, config, serve, transport
+from . import auth, config, ocfg, serve, transport
+
+_local_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 def _editor_paths():
     out = []
-    for name in ("opencode.json", "opencode.jsonc"):
-        p = os.path.expanduser(os.path.join("~/.config/opencode", name))
+    for p in ocfg.config_files():
         if os.path.isfile(p):
             out.append(("OpenCode", p))
     zed = (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Zed", "settings.json")
@@ -33,20 +34,31 @@ def _check_google(tok):
         return False, "FIX  can't reach Google: check your internet connection"
 
 
-def _check_serve(port):
+def serve_status(port):
+    """Check what is listening on 127.0.0.1:port (bypassing proxies): 'running', 'down', or 'other'."""
     url = "http://127.0.0.1:%d/v1/models" % port
     try:
-        with urllib.request.urlopen(url, timeout=3) as r:
+        with _local_open(url, timeout=3) as r:
             data = json.loads(r.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError:
-        return False, "FIX  port %d is answered by another program, not fuv-gemini serve: stop it or run fuv-gemini serve --port %d" % (port, port + 1)
+        return "other"
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError):
-        return False, "FIX  fuv-gemini serve is not running on port %d: run fuv-gemini serve and leave that window open" % port
+        return "down"
     except ValueError:
-        return False, "FIX  port %d is answered by another program, not fuv-gemini serve: stop it or run fuv-gemini serve --port %d" % (port, port + 1)
-    models = [m.get("id") for m in (data.get("data") or []) if isinstance(m, dict)] if isinstance(data, dict) else []
-    if "neon" in models:
+        return "other"
+    items = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return "other"
+    models = [m.get("id") for m in items if isinstance(m, dict)]
+    return "running" if "neon" in models else "other"
+
+
+def _check_serve(port):
+    st = serve_status(port)
+    if st == "running":
         return True, "ok   fuv-gemini serve is running on port %d" % port
+    if st == "down":
+        return False, "FIX  fuv-gemini serve is not running on port %d: run fuv-gemini serve (or fuv-gemini opencode)" % port
     return False, "FIX  port %d is answered by another program, not fuv-gemini serve: stop it or run fuv-gemini serve --port %d" % (port, port + 1)
 
 
@@ -107,6 +119,8 @@ def doctor(port=None):
                 continue
             if target in text or "localhost:%d" % port in text:
                 print("note %s (%s) points at %s" % (name, path, target))
+                if "localhost:%d" % port in text:
+                    print("note %s uses localhost:%d; prefer http://127.0.0.1:%d/v1 to avoid IPv6 ::1 connection errors" % (name, port, port))
             else:
                 print("note %s (%s) does not point at %s" % (name, path, target))
 

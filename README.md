@@ -120,7 +120,7 @@ Run `fuv-gemini doctor` first.
 | `No FUV settings yet` | `fuv-gemini setup path/to/fuv-settings.json` |
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
-| `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` |
+| `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` (or launch with `fuv-gemini opencode`). Check `fuv-gemini doctor` if it persists. |
 | `The token '&&' is not a valid statement separator` in OpenCode | Install PowerShell 7 ([what you need](#set-it-up)), then restart OpenCode |
 
 ## More

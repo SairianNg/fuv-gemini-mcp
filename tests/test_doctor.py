@@ -39,7 +39,7 @@ def run_doctor(**overrides):
         "token": auth.token,
         "auto_login": auth.auto_login,
         "open": transport._open,
-        "urlopen": D.urllib.request.urlopen,
+        "urlopen": D._local_open,
         "editors": D._editor_paths,
     }
     try:
@@ -51,7 +51,7 @@ def run_doctor(**overrides):
         auth.token = _forbid
         auth.auto_login = _forbid
         transport._open = overrides.get("open", lambda req, timeout=0: _FakeResp({"modelConfigs": {}}))
-        D.urllib.request.urlopen = overrides.get("urlopen", lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}))
+        D._local_open = overrides.get("urlopen", lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}))
         D._editor_paths = overrides.get("editors", lambda: [])
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -66,7 +66,7 @@ def run_doctor(**overrides):
         auth.token = saved["token"]
         auth.auto_login = saved["auto_login"]
         transport._open = saved["open"]
-        D.urllib.request.urlopen = saved["urlopen"]
+        D._local_open = saved["urlopen"]
         D._editor_paths = saved["editors"]
 
 
@@ -89,9 +89,11 @@ ok(rc == 1 and "FIX  signed out: run fuv-gemini login" in out and not google_cal
 rc, out = run_doctor(urlopen=lambda url, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("refused")), port=9000)
 ok(rc == 1 and "FIX  fuv-gemini serve is not running on port 9000" in out, "doctor: serve down prints FIX and exits 1")
 
-# 5. Another program on the serve port -> distinct FIX line
+# 5. Another program on the serve port -> distinct FIX line (including non-list data)
 rc, out = run_doctor(urlopen=lambda url, timeout=0: _FakeResp({"data": [{"id": "other"}]}))
 ok(rc == 1 and "another program" in out, "doctor: non-fuv server on port is identified")
+rc, out = run_doctor(urlopen=lambda url, timeout=0: _FakeResp({"data": 1}))
+ok(rc == 1 and "another program" in out, "doctor: non-list data from another program is classified as other")
 
 # 6. Network error reaching Google -> FIX line
 rc, out = run_doctor(open=lambda req, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("offline")))
@@ -109,7 +111,7 @@ with tempfile.TemporaryDirectory() as td:
     with open(cfg, "w", encoding="utf-8") as f:
         f.write('{"api_url": "http://localhost:8799/v1"}\n')
     rc, out = run_doctor(editors=lambda: [("Zed", cfg)])
-    ok(rc == 0 and "points at 127.0.0.1:8799" in out and "does not" not in out, "doctor: localhost:PORT counts as pointing at serve")
+    ok(rc == 0 and "points at 127.0.0.1:8799" in out and "does not" not in out and "127.0.0.1:8799/v1" in out, "doctor: localhost:PORT counts as pointing at serve and warns about IPv6")
 
 # 8. CLI login and doctor argument parsing (with sign-in faked; never runs real gcloud)
 saved_auto = auth.auto_login

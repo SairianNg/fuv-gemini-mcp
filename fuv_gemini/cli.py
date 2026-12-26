@@ -1,5 +1,5 @@
 """The terminal command fuv-gemini."""
-import difflib, json, os, subprocess, sys, urllib.error
+import difflib, json, os, signal, subprocess, sys, tempfile, urllib.error
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -13,7 +13,8 @@ from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from . import auth as _auth
 from .auth import renew_if_old
-from .doctor import doctor
+from .doctor import doctor, serve_status
+from .ocfg import configured_port
 from .batch import batch
 from .mcp import mcp
 from .notes import notes_call
@@ -148,7 +149,7 @@ def _agent_cmd(args):
     return
 
 
-COMMANDS = ("ask", "chat", "agent", "batch", "serve", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
+COMMANDS = ("ask", "chat", "agent", "batch", "serve", "opencode", "stats", "login", "doctor", "setup", "clean", "apply", "notes", "help")
 
 
 def _usage_hint(usage, raw_args):
@@ -182,6 +183,116 @@ def _clean_cmd(args, raw_args):
         return
     if not snap_clean(args[0]):
         sys.exit("fuv-gemini clean: snapshot not found: %s" % args[0])
+
+
+def _stop_proc(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+        try:
+            subprocess.run([taskkill, "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        except OSError:
+            proc.terminate()
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (OSError, AttributeError):
+            proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        if sys.platform != "win32":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, AttributeError):
+                proc.kill()
+        else:
+            proc.kill()
+        proc.wait()
+
+
+def _with_no_proxy(env):
+    out = dict(env)
+    for key in ("NO_PROXY", "no_proxy"):
+        items = [x.strip() for x in out.get(key, "").split(",") if x.strip()]
+        for host in ("127.0.0.1", "localhost"):
+            if host not in items:
+                items.append(host)
+        out[key] = ",".join(items)
+    return out
+
+
+def _opencode_cmd(args):
+    """Ensure fuv-gemini serve is running on PORT, run opencode, and stop serve on exit if we started it."""
+    port = None
+    usage = "usage: fuv-gemini opencode [--port %d] [--] [OPENCODE_ARGS...]" % PORT
+    if args and (args[0] == "--port" or args[0].startswith("--port=")):
+        raw = args[0].split("=", 1)[1] if "=" in args[0] else (args[1] if len(args) >= 2 else "")
+        step = 1 if "=" in args[0] else 2
+        try:
+            port = int(raw)
+            if not 1 <= port <= 65535:
+                raise ValueError()
+        except ValueError:
+            print(usage, file=sys.stderr)
+            return 1
+        args = args[step:]
+    if port is None:
+        port = configured_port(PORT)
+    if args[:1] == ["--"]:
+        args = args[1:]
+    opencode_bin = _shutil.which("opencode")
+    if not opencode_bin:
+        print("fuv-gemini opencode: 'opencode' was not found on PATH. Install OpenCode first, then try again.", file=sys.stderr)
+        return 1
+    st = serve_status(port)
+    if st == "other":
+        print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
+              "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
+        return 1
+    proc, log_fh = None, None
+    try:
+        if st == "down":
+            pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            env = dict(os.environ)
+            env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            log_fh = tempfile.TemporaryFile()
+            popen_kw = {"stdin": subprocess.DEVNULL, "stdout": log_fh, "stderr": subprocess.STDOUT,
+                        "env": env, "cwd": pkg_root}
+            if sys.platform == "win32":
+                popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                popen_kw["start_new_session"] = True
+            proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)], **popen_kw)
+            deadline = _time.monotonic() + 10.0
+            ready = False
+            while _time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if serve_status(port) == "running":
+                    ready = True
+                    break
+                _time.sleep(0.1)
+            if not ready and serve_status(port) == "running":
+                ready = True
+                if proc.poll() is not None:
+                    proc = None
+            if not ready:
+                _stop_proc(proc)
+                proc = None
+                log_fh.seek(0)
+                detail = log_fh.read().decode("utf-8", errors="replace").strip()
+                print("fuv-gemini opencode: failed to start fuv-gemini serve on port %d%s" % (
+                    port, (": " + detail.splitlines()[-1]) if detail else ""), file=sys.stderr)
+                return 1
+        return subprocess.run([opencode_bin] + list(args), env=_with_no_proxy(os.environ)).returncode
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        _stop_proc(proc)
+        if log_fh is not None:
+            log_fh.close()
 
 
 def _utf8_stdio():
@@ -328,6 +439,8 @@ def main():
             if os.environ.get("FUV_DEBUG"):
                 raise
             sys.exit("fuv-gemini serve: %s" % (" ".join(str(e).split()) or type(e).__name__))
+    if cmd == "opencode":
+        return sys.exit(_opencode_cmd(args[1:]))
     if cmd == "stats":
         args.pop(0)
         days = 7
