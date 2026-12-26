@@ -18,7 +18,7 @@ A module imports from its own layer or an earlier one, never from a later one, a
 | Layer | Modules | Job |
 |---|---|---|
 | 1 base | `config` `parse` `jobspec` `ocfg` | settings and pure helpers; no subprocesses or network, import only each other |
-| 2 local | `auth` `rules` `notes` `snapshot` `apply` `vision` `stats` | sign-in, prompt text, notes files, throwaway copies, git apply, local image encoding, request log and stats |
+| 2 local | `auth` `rules` `notes` `snapshot` `apply` `vision` `stats` `repomap` | sign-in, prompt text, notes files, throwaway copies, git apply, local image encoding, request log and stats, static repo map |
 | 3 gemini | `transport` | the only module that sends requests to Gemini |
 | 4 job parts | `checks` `context` `skills` `tools` `pictures` | what a job is built from |
 | 5 job | `loop` | one agent job, start to finish |

@@ -19,8 +19,9 @@ Notes:     fuv-gemini notes [NAME [add "fact"|rm N]]   manage short checked fact
 Agent:     fuv-gemini agent --dir DIR [-m neon] [--max-turns 40] "task"   (read-only)
            the folder is opened whole up front when it fits, else read as needed; --no-pack or --pack PATH
            to choose. Up to 4 reads per step; --one-read for one.
-Serve:     fuv-gemini serve [--port 8799]    local model server for OpenCode (neon, carbon, argon, hydrogen)
-OpenCode:  fuv-gemini opencode [--port 8799] [ARGS...]  start serve if needed, run OpenCode, stop serve on exit
+Serve:     fuv-gemini serve [--port 8799] [--map]  local model server for OpenCode (neon, carbon, argon, hydrogen)
+OpenCode:  fuv-gemini opencode [--port 8799] [--map] [ARGS...]  start serve if needed, run OpenCode, stop serve on exit
+Map:       fuv-gemini map [--dir DIR]        preview the opt-in static repo map for a git repository
 Stats:     fuv-gemini stats [--days 7]       daily and weekly Gemini request and retry counts
 Setup:     fuv-gemini setup [PATH]           save FUV ids from fuv-settings.json
 Login:     fuv-gemini login [--remote]       sign in in the browser (or --remote/--ssh to paste a code)
@@ -28,7 +29,7 @@ Doctor:    fuv-gemini doctor [--port 8799]   check settings, sign-in, Google, se
 Help:      fuv-gemini help                   show this usage summary
 MCP:       fuv-gemini --mcp                  stdio server with tool ask_fuv_gemini
 """
-from . import config, auth, stats, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, jobs, mcp_tools, mcp, apply, repl, vision, pictures, serve, doctor, cli
+from . import config, auth, stats, repomap, transport, rules, notes, tools, snapshot, parse, checks, context, jobspec, loop, batch, jobs, mcp_tools, mcp, apply, repl, vision, pictures, serve, doctor, cli
 from .config import AGENT_MODEL, ALIASES, CHECK_PAGE, DEFAULT_MODEL, DENY, EMAIL, ENGINE, GROUPABLE, MAX_CHECKS, MAX_FIX_TRIES, MAX_LINES, MAX_OUT, MAX_REPLY, MAX_WRITE_LINES, MAX_WRITE_REPLY, NODE, NOTES_DIR, NOTES_MAX, NOTES_TOTAL, NOTE_MAX, PROJECT, PW_MODULES, RECENT_STEPS, RUNS, SNAPS, STALL_STOP, STATE, STUCK_ERRORS, URL, WORKSPACE_BUDGET, WRITE_TOOLS, _first_path
 from .auth import login_warning, token
 from .transport import _RESOLVED, _assist_raw, _chunk_text, _first_json_end, _read_stream, _resolve, ask, list_models, look

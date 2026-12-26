@@ -224,7 +224,7 @@ def log_request(caller, model, result, seconds, *, step=None, attempt=1, retry_r
     _append(entry, log_path=log_path)
 
 
-def log_step(model, tools, *, step, start="unknown", repeated_shell=False, outcome="ok", seconds=0.0, log_path=None):
+def log_step(model, tools, *, step, start="unknown", repeated_shell=False, outcome="ok", seconds=0.0, repo_map=False, log_path=None):
     """Append one serve step record. Only known tool names (never args) are recorded. Never raises."""
     names = [_clean_tool(t) for t in (tools or []) if isinstance(t, str) and t]
     entry = {
@@ -237,6 +237,7 @@ def log_step(model, tools, *, step, start="unknown", repeated_shell=False, outco
         "start": start if start in STEP_STARTS else "unknown",
         "new_user": start == "typed",
         "repeated_shell": bool(repeated_shell),
+        "repo_map": bool(repo_map),
         "outcome": outcome if outcome in STEP_OUTCOMES else "error",
         "seconds": round(_number(seconds, 0.0), 2),
     }
@@ -279,6 +280,10 @@ def summarize(entries):
     max_shell_streak = 0
     cur_shell_streak = 0
     repeated_shell_steps = 0
+    mapped_steps = 0
+    mapped_user_messages = 0
+    unmapped_steps = 0
+    unmapped_user_messages = 0
 
     valid = [(ts, e) for e in entries if isinstance(e, dict) for ts in (_valid_ts(e.get("ts")),) if ts is not None]
     for _ts, e in sorted(valid, key=lambda x: x[0]):
@@ -300,6 +305,14 @@ def summarize(entries):
                 continue
             if outcome == "cancelled":
                 cancelled_steps += 1
+            if e.get("repo_map"):
+                mapped_steps += 1
+                if e.get("new_user"):
+                    mapped_user_messages += 1
+            else:
+                unmapped_steps += 1
+                if e.get("new_user"):
+                    unmapped_user_messages += 1
             if e.get("new_user"):
                 user_messages += 1
                 cur_shell_streak = 0
@@ -331,6 +344,10 @@ def summarize(entries):
         "single_shell_steps": single_shell_steps,
         "max_shell_streak": max_shell_streak,
         "repeated_shell_steps": repeated_shell_steps,
+        "mapped_steps": mapped_steps,
+        "mapped_user_messages": mapped_user_messages,
+        "unmapped_steps": unmapped_steps,
+        "unmapped_user_messages": unmapped_user_messages,
     }
 
 
@@ -368,6 +385,11 @@ def format_stats(log_path=None, days=7, now=None):
     if overall["starts"]:
         parts = ["%s=%d" % (k, v) for k, v in sorted(overall["starts"].items(), key=lambda x: (-x[1], x[0]))]
         lines.append("Steps started by: " + ", ".join(parts))
+    if overall["mapped_steps"]:
+        m_rpm = ("%.2f" % (overall["mapped_steps"] / overall["mapped_user_messages"])) if overall["mapped_user_messages"] else "-"
+        u_rpm = ("%.2f" % (overall["unmapped_steps"] / overall["unmapped_user_messages"])) if overall["unmapped_user_messages"] else "-"
+        lines.append("Repo map: on=%d steps (%s/msg)  |  off=%d steps (%s/msg)" % (
+            overall["mapped_steps"], m_rpm, overall["unmapped_steps"], u_rpm))
     if overall["local_steps"] or overall["cancelled_steps"]:
         extra = ["%s=%d" % (k, v) for k, v in sorted(overall["local_steps"].items())]
         if overall["cancelled_steps"]:
