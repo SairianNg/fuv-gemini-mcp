@@ -79,7 +79,7 @@ st, r = ask(RuntimeError("HTTP 429: slow down")); ok(st == 200 and r["choices"][
 for err, expect, label in [
     (RuntimeError("network error after 3 tries: down"), "can't reach Google", "network error"),
     (RuntimeError("network error after 3 tries: timed out"), "took too long", "network timeout"),
-    (RuntimeError("No FUV settings yet. Get fuv-settings.json"), "No FUV settings yet", "no settings"),
+    (RuntimeError(_cfg.NO_SETTINGS), "\u26a0 " + _cfg.NO_SETTINGS, "no settings"),
     (RuntimeError("Not signed in. Run: fuv-gemini login"), "fuv-gemini login", "not signed in"),
     (RuntimeError("HTTP 401: expired"), "fuv-gemini login", "HTTP 401"),
     (RuntimeError("HTTP 403: PERMISSION_DENIED"), "doesn't have access", "HTTP 403"),
@@ -90,13 +90,15 @@ for err, expect, label in [
 ]:
     st, r = ask(err)
     m = r["choices"][0]
-    ok(st == 200 and m["finish_reason"] == "stop" and "tool_calls" not in m["message"] and m["message"]["content"].startswith("\u26a0") and expect in m["message"]["content"], "friendly non-stream: " + label)
+    matched = (m["message"]["content"] == expect) if label == "no settings" else (expect in m["message"]["content"])
+    ok(st == 200 and m["finish_reason"] == "stop" and "tool_calls" not in m["message"] and m["message"]["content"].startswith("\u26a0") and matched, "friendly non-stream: " + label)
     asked.clear(); replies[:] = [err]
     st, raw = call({"model": "neon", "messages": USER, "tools": TOOLS, "stream": True})
     ev = [json.loads(l[6:]) for l in raw.split("\n") if l.startswith("data: {")]
     text = "".join((e.get("choices") or [{}])[0].get("delta", {}).get("content", "") for e in ev)
     fin = [e["choices"][0]["finish_reason"] for e in ev if e.get("choices") and e["choices"][0]["finish_reason"]]
-    ok(st == 200 and not any("error" in e for e in ev) and text.startswith("\u26a0") and expect in text and fin == ["stop"] and raw.rstrip().endswith("data: [DONE]"), "friendly stream: " + label)
+    smatched = (text == expect) if label == "no settings" else (expect in text)
+    ok(st == 200 and not any("error" in e for e in ev) and text.startswith("\u26a0") and smatched and fin == ["stop"] and raw.rstrip().endswith("data: [DONE]"), "friendly stream: " + label)
 
 big = RuntimeError('HTTP 400: "reason": "PROMPT_TOO_LARGE", "domain": "d')
 st, r = ask(big); ok(st == 400 and r["error"]["code"] == "context_length_exceeded" and "prompt is too long" in r["error"]["message"], "too-long chat: the words OpenCode knows")

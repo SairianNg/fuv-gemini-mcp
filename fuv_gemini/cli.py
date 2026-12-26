@@ -239,38 +239,39 @@ def _opencode_cmd(args):
               "Stop it or run: fuv-gemini opencode --port %d" % (port, port + 1), file=sys.stderr)
         return 1
     proc, log_fh = None, None
-    if st == "down":
-        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = dict(os.environ)
-        env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        log_fh = tempfile.TemporaryFile()
-        popen_kw = {"stdin": subprocess.DEVNULL, "stdout": log_fh, "stderr": subprocess.STDOUT, "env": env}
-        if sys.platform == "win32":
-            popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            popen_kw["start_new_session"] = True
-        proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)], **popen_kw)
-        deadline = _time.monotonic() + 10.0
-        ready = False
-        while _time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if serve_status(port) == "running":
-                ready = True
-                break
-            _time.sleep(0.1)
-        if not ready and serve_status(port) == "running":
-            ready = True
-            proc = None
-        if not ready:
-            _stop_proc(proc)
-            log_fh.seek(0)
-            detail = log_fh.read().decode("utf-8", errors="replace").strip()
-            log_fh.close()
-            print("fuv-gemini opencode: failed to start fuv-gemini serve on port %d%s" % (
-                port, (": " + detail.splitlines()[-1]) if detail else ""), file=sys.stderr)
-            return 1
     try:
+        if st == "down":
+            pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            env = dict(os.environ)
+            env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            log_fh = tempfile.TemporaryFile()
+            popen_kw = {"stdin": subprocess.DEVNULL, "stdout": log_fh, "stderr": subprocess.STDOUT,
+                        "env": env, "cwd": pkg_root}
+            if sys.platform == "win32":
+                popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                popen_kw["start_new_session"] = True
+            proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)], **popen_kw)
+            deadline = _time.monotonic() + 10.0
+            ready = False
+            while _time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if serve_status(port) == "running":
+                    ready = True
+                    break
+                _time.sleep(0.1)
+            if not ready and serve_status(port) == "running":
+                ready = True
+                proc = None
+            if not ready:
+                _stop_proc(proc)
+                proc = None
+                log_fh.seek(0)
+                detail = log_fh.read().decode("utf-8", errors="replace").strip()
+                print("fuv-gemini opencode: failed to start fuv-gemini serve on port %d%s" % (
+                    port, (": " + detail.splitlines()[-1]) if detail else ""), file=sys.stderr)
+                return 1
         return subprocess.run([opencode_bin] + list(args), env=_with_no_proxy(os.environ)).returncode
     except KeyboardInterrupt:
         return 130

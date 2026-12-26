@@ -37,7 +37,7 @@ first.
 fuv-gemini opencode
 ```
 
-Or run `fuv-gemini serve` in its own terminal and start `opencode` separately. Pick a model with `/models`. Tested with OpenCode 1.18 and 2.5.
+Or run `fuv-gemini serve` in its own terminal and start `opencode` separately (recommended if you keep multiple OpenCode windows open at once, so closing the first doesn't stop `serve`). Pick a model with `/models`. Tested with OpenCode 1.18 and 2.5.
 
 Use **Neon** for everyday work. Carbon is not meant for daily use, and fuv-gemini reminds you when you run it.
 

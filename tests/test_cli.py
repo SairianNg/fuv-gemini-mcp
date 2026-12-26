@@ -314,11 +314,19 @@ try:
        and "127.0.0.1" in run_calls[0][1].get("NO_PROXY", ""),
        "opencode: reuses running serve, sets NO_PROXY, and forwards args")
 
-    # 8e. serve down -> spawns isolated serve (--port=N), waits for ready, runs opencode, stops serve on exit
+    # 8e. serve down -> spawns isolated serve in pkg_root (--port=N), waits until ready, then runs opencode and stops serve
     states = iter(["down", "down", "running"])
-    cli.serve_status = lambda port: next(states, "running")
-    cli._time.sleep = lambda s: None
     events = []
+    def _trace_status(port):
+        val = next(states)
+        events.append(("status", val))
+        return val
+    cli.serve_status = _trace_status
+    cli._time.sleep = lambda s: None
+    def _trace_run(cmd, **k):
+        events.append(("run", cmd))
+        return _fake_run(cmd, **k)
+    cli.subprocess.run = _trace_run
     class _FakeProc:
         def __init__(self, cmd, **kw):
             self.cmd = cmd
@@ -339,12 +347,29 @@ try:
     cli.subprocess.Popen = lambda cmd, **kw: _FakeProc(cmd, **kw)
     run_calls.clear()
     r = run_cli(["opencode", "--port=8811", "my-project"])
-    spawn_kw = events[0][2]
+    spawn_ev = next(e for e in events if e[0] == "spawn")
+    spawn_kw = spawn_ev[2]
     isolated = bool(spawn_kw.get("creationflags")) if sys.platform == "win32" else bool(spawn_kw.get("start_new_session"))
     stopped = (any(c[0][0] == "taskkill" and "4242" in c[0] for c in run_calls) if sys.platform == "win32" else ("terminate",) in events)
-    ok(r["code"] == 0 and events[0][0] == "spawn" and "8811" in events[0][1] and isolated
-       and run_calls[0][0] == ["/usr/bin/opencode", "my-project"] and stopped,
-       "opencode: starts isolated serve (--port=N), runs opencode, stops serve on exit")
+    idx_ready = events.index(("status", "running"))
+    idx_run = events.index(("run", ["/usr/bin/opencode", "my-project"]))
+    exhausted = next(states, None) is None
+    ok(r["code"] == 0 and "8811" in spawn_ev[1] and isolated and spawn_kw.get("cwd") == repo_root
+       and idx_ready < idx_run and exhausted and stopped,
+       "opencode: starts isolated serve in pkg_root, waits for running before opencode, stops serve on exit")
+
+    # 8e2. Ctrl+C during readiness polling still cleans up the spawned serve
+    events.clear(); run_calls.clear()
+    cli.serve_status = lambda port: "down"
+    def _interrupt_sleep(s):
+        raise KeyboardInterrupt()
+    cli._time.sleep = _interrupt_sleep
+    r = run_cli(["opencode"])
+    stopped_on_int = (any(c[0][0] == "taskkill" and "4242" in c[0] for c in run_calls) if sys.platform == "win32" else ("terminate",) in events)
+    ok(r["code"] == 130 and stopped_on_int and not any(c[0][0] == "/usr/bin/opencode" for c in run_calls),
+       "opencode: cleans up managed serve on KeyboardInterrupt during startup polling")
+    cli._time.sleep = lambda s: None
+    cli.subprocess.run = _fake_run
 
     # 8f. startup bind race: child serve exits because another serve won the port -> attaches instead of failing
     race_states = iter(["down", "running"])
