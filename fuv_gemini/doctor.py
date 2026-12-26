@@ -34,23 +34,38 @@ def _check_google(tok):
         return False, "FIX  can't reach Google: check your internet connection"
 
 
-def serve_status(port):
-    """Check what is listening on 127.0.0.1:port (bypassing proxies): 'running', 'down', or 'other'."""
+def _probe_serve(port):
+    """Probe 127.0.0.1:port (bypassing proxies) -> (status, repo_map_bool_or_None)."""
     url = "http://127.0.0.1:%d/v1/models" % port
     try:
         with _local_open(url, timeout=3) as r:
+            hdrs = getattr(r, "headers", None)
+            rmap_raw = hdrs.get("X-Fuv-Repo-Map") if hdrs is not None else None
             data = json.loads(r.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError:
-        return "other"
+        return "other", None
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError):
-        return "down"
+        return "down", None
     except ValueError:
-        return "other"
+        return "other", None
     items = data.get("data") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        return "other"
+        return "other", None
     models = [m.get("id") for m in items if isinstance(m, dict)]
-    return "running" if "neon" in models else "other"
+    if "neon" not in models:
+        return "other", None
+    rmap = True if rmap_raw == "1" else False if rmap_raw == "0" else None
+    return "running", rmap
+
+
+def serve_status(port):
+    """Check what is listening on 127.0.0.1:port (bypassing proxies): 'running', 'down', or 'other'."""
+    return _probe_serve(port)[0]
+
+
+def serve_repo_map(port):
+    """Return True/False if the running fuv-gemini serve on port reports X-Fuv-Repo-Map, else None."""
+    return _probe_serve(port)[1]
 
 
 def _check_serve(port):

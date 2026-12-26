@@ -214,10 +214,17 @@ try:
     ]
     _old_map_env = os.environ.pop("FUV_GEMINI_MAP", None)
     try:
+        def _models_rmap_hdr():
+            _c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+            _c.request("GET", "/v1/models")
+            _r = _c.getresponse(); _r.read(); _c.close()
+            return _r.getheader("X-Fuv-Repo-Map")
         srv.repo_map = None
+        ok(_models_rmap_hdr() == "0", "GET /v1/models reports X-Fuv-Repo-Map: 0 when off")
         ask('{"final": "ok"}', messages=_env_msgs)
         ok('<REPO_MAP root="' not in asked[0][0], "repo map: off by default in serve")
         srv.repo_map = True
+        ok(_models_rmap_hdr() == "1", "GET /v1/models reports X-Fuv-Repo-Map: 1 when on")
         ask('{"final": "ok"}', messages=_env_msgs)
         ok('<REPO_MAP root="' in asked[0][0] and "mod0.py (2L): fn_0:1" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
         _ext_path = os.path.join(os.path.dirname(_map_repo), "other_repo", "x.py")

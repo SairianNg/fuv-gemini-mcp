@@ -14,7 +14,7 @@ from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from . import auth as _auth
 from .auth import renew_if_old
-from .doctor import doctor, serve_status
+from .doctor import doctor, serve_repo_map, serve_status
 from .ocfg import configured_port
 from .batch import batch
 from .mcp import mcp
@@ -260,9 +260,14 @@ def _opencode_cmd(args):
         print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
               "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
-    if use_map and st == "running":
-        print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d; "
-              "--map only applies when starting serve (restart serve with --map to enable it)." % port, file=sys.stderr)
+    if st == "running":
+        running_map = serve_repo_map(port)
+        if use_map and running_map is not True:
+            print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d without --map; "
+                  "restart serve with --map to enable it." % port, file=sys.stderr)
+        elif not use_map and running_map is True:
+            print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d with --map enabled; "
+                  "restart serve without --map to disable it." % port, file=sys.stderr)
     proc, log_fh = None, None
     try:
         if st == "down":

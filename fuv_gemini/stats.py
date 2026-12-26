@@ -237,7 +237,7 @@ def log_step(model, tools, *, step, start="unknown", repeated_shell=False, outco
         "start": start if start in STEP_STARTS else "unknown",
         "new_user": start == "typed",
         "repeated_shell": bool(repeated_shell),
-        "repo_map": bool(repo_map),
+        "repo_map": None if repo_map is None else bool(repo_map),
         "outcome": outcome if outcome in STEP_OUTCOMES else "error",
         "seconds": round(_number(seconds, 0.0), 2),
     }
@@ -306,11 +306,12 @@ def summarize(entries):
             if outcome == "cancelled":
                 cancelled_steps += 1
             if e.get("start") != "summary":
-                if e.get("repo_map"):
+                rmap = e.get("repo_map", False)
+                if rmap is True:
                     mapped_steps += 1
                     if e.get("new_user"):
                         mapped_user_messages += 1
-                else:
+                elif rmap is False:
                     unmapped_steps += 1
                     if e.get("new_user"):
                         unmapped_user_messages += 1

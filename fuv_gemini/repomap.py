@@ -43,7 +43,8 @@ _CACHE_LOCK = threading.Lock()
 _FILE_CACHE = {}   # (root_str, rel) -> (mtime_ns, size, n_lines, tuple((name, lineno), ...))
 _CACHE_MAX = 2000
 _MAX_IDENT_LEN = 40
-_MAX_SYMS_PER_FILE = 12
+_MAX_SYMS_PER_FILE = 6
+_NON_CODE_DIR_LIMIT = 2
 
 
 def map_enabled(flag=None):
@@ -209,12 +210,21 @@ def _inspect_file(root_str, rel, path, ext, max_bytes, st=None):
 
 
 def _rank_key(item):
-    rel, _n_lines, syms = item
-    depth = rel.count("/")
+    rel, _n_lines, syms, is_code = item
     base = rel.rsplit("/", 1)[-1].lower()
     is_entry = 0 if base in _ENTRYPOINTS else 1
     has_syms = 0 if syms else 1
-    return (depth, is_entry, has_syms, rel.lower())
+    return (0 if is_code else 1, is_entry, has_syms, rel.count("/"), rel.lower())
+
+
+def _pick_syms(syms):
+    if len(syms) <= _MAX_SYMS_PER_FILE:
+        return syms
+    pub = [s for s in syms if not s[0].startswith("_")]
+    priv = [s for s in syms if s[0].startswith("_")]
+    chosen = (pub + priv)[:_MAX_SYMS_PER_FILE]
+    chosen.sort(key=lambda s: s[1])
+    return chosen
 
 
 def _format_entry(rel, n_lines, syms):
@@ -224,10 +234,57 @@ def _format_entry(rel, n_lines, syms):
     head = "%s (%dL)" % (safe_rel, n_lines) if n_lines is not None else safe_rel
     if not syms:
         return head
-    shown = ["%s:%d" % (name, line) for name, line in syms[:_MAX_SYMS_PER_FILE]]
-    if len(syms) > _MAX_SYMS_PER_FILE:
-        shown.append("+%d" % (len(syms) - _MAX_SYMS_PER_FILE))
+    picked = _pick_syms(syms)
+    shown = ["%s:%d" % (name, line) for name, line in picked]
+    if len(syms) > len(picked):
+        shown.append("+%d" % (len(syms) - len(picked)))
     return "%s: %s" % (head, ", ".join(shown))
+
+
+def _order_balanced(entries):
+    """Order entries round-robin across top-level directories so one folder cannot starve the rest."""
+    groups = {}
+    for item in entries:
+        rel = item[0]
+        top = rel.split("/", 1)[0] if "/" in rel else ""
+        groups.setdefault(top, []).append(item)
+    for items in groups.values():
+        items.sort(key=_rank_key)
+
+    def _dir_sort(top):
+        items = groups[top]
+        code_n = sum(1 for x in items if x[3])
+        return (0 if top == "" else 1, 0 if code_n else 1, -code_n, top.lower())
+
+    ordered_dirs = sorted(groups, key=_dir_sort)
+    queues = []
+    for top in ordered_dirs:
+        items = groups[top]
+        has_code = any(x[3] for x in items)
+        if top and not has_code and len(items) > _NON_CODE_DIR_LIMIT:
+            shown = [(_format_entry(r, n, s), 1) for r, n, s, _ in items[:_NON_CODE_DIR_LIMIT]]
+            omitted = len(items) - _NON_CODE_DIR_LIMIT
+            safe_top = _red(_clean_text(top))
+            if safe_top:
+                shown.append(("%s/ (+%d more files)" % (safe_top, omitted), omitted))
+            queues.append(shown)
+        else:
+            queues.append([(_format_entry(r, n, s), 1) for r, n, s, _ in items])
+
+    out = []
+    idx = 0
+    while True:
+        added = False
+        for q in queues:
+            if idx < len(q):
+                line, count = q[idx]
+                if line:
+                    out.append((line, count))
+                added = True
+        if not added:
+            break
+        idx += 1
+    return out
 
 
 def build_map(folder, *, max_chars=None, min_files=None, time_limit=None,
@@ -313,14 +370,15 @@ def build_map(folder, *, max_chars=None, min_files=None, time_limit=None,
     entries = []
     parsed = 0
     for rel, full_path, ext, st in candidates:
+        is_code = ext in _CODE_EXT
         if parsed < files_max and ext in _TEXT_EXT and not (time_limit > 0 and (time.monotonic() - t0) > time_limit):
             n_lines, syms = _inspect_file(root_str, rel, full_path, ext, max_bytes, st=st)
             parsed += 1
         else:
             n_lines, syms = None, ()
-        entries.append((rel, n_lines, syms))
+        entries.append((rel, n_lines, syms, is_code))
 
-    entries.sort(key=_rank_key)
+    rendered = _order_balanced(entries)
     root_label = _red(_clean_text(root.name)) or "repo"
     header = '<REPO_MAP root="%s">' % root_label
     footer = "</REPO_MAP>"
@@ -330,19 +388,15 @@ def build_map(folder, *, max_chars=None, min_files=None, time_limit=None,
 
     lines = []
     used = overhead
-    remaining = len(entries)
-    for idx, (rel, n_lines, syms) in enumerate(entries):
-        line = _format_entry(rel, n_lines, syms)
-        if not line:
-            remaining -= 1
-            continue
-        more = len(entries) - idx - 1
-        reserve = len("... (+%d more files)\n" % (more + 1)) if more > 0 else 0
+    remaining = sum(count for _, count in rendered)
+    for line, count in rendered:
+        after = remaining - count
+        reserve = len("... (+%d more files)\n" % max(1, remaining)) if after > 0 else 0
         if used + len(line) + 1 + reserve > max_chars:
             break
         lines.append(line)
         used += len(line) + 1
-        remaining -= 1
+        remaining = after
 
     if not lines:
         return ""

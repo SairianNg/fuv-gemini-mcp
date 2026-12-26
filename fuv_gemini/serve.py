@@ -434,11 +434,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _json(self, code, obj):
+    def _json(self, code, obj, headers=None):
         data = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
@@ -471,7 +473,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed():
             return
         if self.path.rstrip("/") == "/v1/models":
-            return self._json(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "fuv"} for m in MODELS]})
+            rmap_hdr = "1" if repomap.map_enabled(getattr(self.server, "repo_map", None)) else "0"
+            return self._json(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "fuv"} for m in MODELS]},
+                              headers={"X-Fuv-Repo-Map": rmap_hdr})
         self._error(404, "unknown address: %s" % self.path)
 
     def _body(self):
@@ -504,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
         except BadRequest as e:
             return self._error(400, str(e))
         t0, box = time.time(), {}
-        meta = {"start": _started_by(body, bool(self.headers.get("x-parent-session-id"))), "outcome": "ok", "repo_map": False}
+        meta = {"start": _started_by(body, bool(self.headers.get("x-parent-session-id"))), "outcome": "ok", "repo_map": None}
         step = uuid.uuid4().hex[:12]
         header_folder = self.headers.get("x-fuv-folder")
         map_enabled = getattr(self.server, "repo_map", None)

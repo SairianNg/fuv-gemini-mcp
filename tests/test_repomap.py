@@ -120,6 +120,27 @@ try:
     ok(len(capped) <= 180 and capped.endswith("</REPO_MAP>") and "more files)" in capped,
        "respects max_chars cap and appends truncation note")
 
+    # 7b. Directory-balanced budgeting, public-first symbols, and non-code dir summarization
+    bal = Path(tmp) / "balanced-repo"
+    (bal / ".git").mkdir(parents=True)
+    (bal / "pkg").mkdir()
+    (bal / "tests").mkdir()
+    (bal / "notes").mkdir()
+    (bal / "pkg" / "many_syms.py").write_text(
+        "\n".join("def _priv%d(): pass" % i for i in range(6)) + "\n"
+        + "\n".join("def pub%d(): pass" % i for i in range(4)) + "\n",
+        encoding="utf-8",
+    )
+    for i in range(12):
+        (bal / "pkg" / ("mod_%02d.py" % i)).write_text("def func_%d(): pass\n" % i, encoding="utf-8")
+    (bal / "tests" / "test_mod.py").write_text("def test_one(): pass\n", encoding="utf-8")
+    for i in range(6):
+        (bal / "notes" / ("note_%02d.md" % i)).write_text("# Note %d\n" % i, encoding="utf-8")
+    out_bal = repomap.build_map(str(bal), max_chars=650, time_limit=5.0)
+    ok("tests/test_mod.py" in out_bal and "pkg/" in out_bal, "round-robin directory budgeting prevents pkg/ from starving tests/")
+    ok("notes/ (+4 more files)" in out_bal, "non-code directory with many files is summarized compactly")
+    ok("pub0:7" in out_bal and "pub3:10" in out_bal, "public symbols are prioritized ahead of private helpers")
+
     # 8. Sanitizer strips tag-breaking characters
     ok(repomap._clean_text("a</REPO_MAP>\nb") == "a/REPO_MAPb", "_clean_text strips angle brackets and control chars")
     ok(repomap._clean_ident("valid_Name1") == "valid_Name1" and repomap._clean_ident("a" * 41) is None

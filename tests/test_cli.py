@@ -277,6 +277,7 @@ finally:
 # 8. `fuv-gemini opencode` launcher (issue #35): starts serve if needed, reuses if running, stops on exit
 _old_which = cli._shutil.which
 _old_status = cli.serve_status
+_old_repo_map = cli.serve_repo_map
 _old_cfg_port = cli.configured_port
 _old_popen = cli.subprocess.Popen
 _old_run = cli.subprocess.run
@@ -284,6 +285,7 @@ _old_sleep = cli._time.sleep
 _old_killpg = getattr(cli.os, "killpg", None)
 try:
     cli.configured_port = lambda default=None, files=None: default
+    cli.serve_repo_map = lambda port: False
     # 8a. missing opencode binary
     cli._shutil.which = lambda name: None
     r = run_cli(["opencode"])
@@ -452,9 +454,18 @@ try:
     ok(r["code"] == 0 and map_spawns and "--map" in map_spawns[0] and "8833" in map_spawns[0],
        "opencode --map: forwards --map and --port to spawned serve")
     cli.serve_status = lambda port: "running"
+    cli.serve_repo_map = lambda port: False
     r_reuse_map = run_cli(["opencode", "--map"])
-    ok(r_reuse_map["code"] == 0 and "reusing already-running" in r_reuse_map["err"],
-       "opencode --map: warns when reusing an already-running serve")
+    ok(r_reuse_map["code"] == 0 and "without --map" in r_reuse_map["err"],
+       "opencode --map: warns when reusing a running serve without --map")
+    cli.serve_repo_map = lambda port: True
+    r_reuse_ok = run_cli(["opencode", "--map"])
+    ok(r_reuse_ok["code"] == 0 and not r_reuse_ok["err"],
+       "opencode --map: no warning when reused serve already has --map")
+    r_reuse_off = run_cli(["opencode"])
+    ok(r_reuse_off["code"] == 0 and "with --map enabled" in r_reuse_off["err"],
+       "opencode: warns when reusing a running serve that has --map enabled")
+    cli.serve_repo_map = lambda port: False
 
     # 9. `fuv-gemini map` command prints <REPO_MAP> for a git repo
     r = run_cli(["map", "--dir", repo_root])
@@ -466,6 +477,7 @@ try:
 finally:
     cli._shutil.which = _old_which
     cli.serve_status = _old_status
+    cli.serve_repo_map = _old_repo_map
     cli.configured_port = _old_cfg_port
     cli.subprocess.Popen = _old_popen
     cli.subprocess.run = _old_run
