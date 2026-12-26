@@ -14,6 +14,7 @@ from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from . import auth as _auth
 from .auth import renew_if_old
 from .doctor import doctor, serve_status
+from .ocfg import configured_port
 from .batch import batch
 from .mcp import mcp
 from .notes import notes_call
@@ -185,31 +186,47 @@ def _clean_cmd(args, raw_args):
 
 
 def _stop_proc(proc):
-    if proc is not None and proc.poll() is None:
+    if proc is None or proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
         proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _with_no_proxy(env):
+    out = dict(env)
+    for key in ("NO_PROXY", "no_proxy"):
+        items = [x.strip() for x in out.get(key, "").split(",") if x.strip()]
+        for host in ("127.0.0.1", "localhost"):
+            if host not in items:
+                items.append(host)
+        out[key] = ",".join(items)
+    return out
 
 
 def _opencode_cmd(args):
     """Ensure fuv-gemini serve is running on PORT, run opencode, and stop serve on exit if we started it."""
-    port = PORT
+    port = None
     usage = "usage: fuv-gemini opencode [--port %d] [--] [OPENCODE_ARGS...]" % PORT
-    if args[:1] == ["--port"]:
-        if len(args) < 2:
-            print(usage, file=sys.stderr)
-            return 1
+    if args and (args[0] == "--port" or args[0].startswith("--port=")):
+        raw = args[0].split("=", 1)[1] if "=" in args[0] else (args[1] if len(args) >= 2 else "")
+        step = 1 if "=" in args[0] else 2
         try:
-            port = int(args[1])
+            port = int(raw)
             if not 1 <= port <= 65535:
                 raise ValueError()
         except ValueError:
             print(usage, file=sys.stderr)
             return 1
-        args = args[2:]
+        args = args[step:]
+    if port is None:
+        port = configured_port(PORT)
     if args[:1] == ["--"]:
         args = args[1:]
     opencode_bin = _shutil.which("opencode")
@@ -227,8 +244,12 @@ def _opencode_cmd(args):
         env = dict(os.environ)
         env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         log_fh = tempfile.TemporaryFile()
-        proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)],
-                                stdin=subprocess.DEVNULL, stdout=log_fh, stderr=subprocess.STDOUT, env=env)
+        popen_kw = {"stdin": subprocess.DEVNULL, "stdout": log_fh, "stderr": subprocess.STDOUT, "env": env}
+        if sys.platform == "win32":
+            popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen([sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)], **popen_kw)
         deadline = _time.monotonic() + 10.0
         ready = False
         while _time.monotonic() < deadline:
@@ -238,6 +259,9 @@ def _opencode_cmd(args):
                 ready = True
                 break
             _time.sleep(0.1)
+        if not ready and serve_status(port) == "running":
+            ready = True
+            proc = None
         if not ready:
             _stop_proc(proc)
             log_fh.seek(0)
@@ -247,7 +271,7 @@ def _opencode_cmd(args):
                 port, (": " + detail.splitlines()[-1]) if detail else ""), file=sys.stderr)
             return 1
     try:
-        return subprocess.run([opencode_bin] + list(args)).returncode
+        return subprocess.run([opencode_bin] + list(args), env=_with_no_proxy(os.environ)).returncode
     except KeyboardInterrupt:
         return 130
     finally:

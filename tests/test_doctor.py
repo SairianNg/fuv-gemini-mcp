@@ -39,7 +39,7 @@ def run_doctor(**overrides):
         "token": auth.token,
         "auto_login": auth.auto_login,
         "open": transport._open,
-        "urlopen": D.urllib.request.urlopen,
+        "urlopen": D._local_open,
         "editors": D._editor_paths,
     }
     try:
@@ -51,7 +51,7 @@ def run_doctor(**overrides):
         auth.token = _forbid
         auth.auto_login = _forbid
         transport._open = overrides.get("open", lambda req, timeout=0: _FakeResp({"modelConfigs": {}}))
-        D.urllib.request.urlopen = overrides.get("urlopen", lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}))
+        D._local_open = overrides.get("urlopen", lambda url, timeout=0: _FakeResp({"data": [{"id": "neon"}]}))
         D._editor_paths = overrides.get("editors", lambda: [])
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -66,7 +66,7 @@ def run_doctor(**overrides):
         auth.token = saved["token"]
         auth.auto_login = saved["auto_login"]
         transport._open = saved["open"]
-        D.urllib.request.urlopen = saved["urlopen"]
+        D._local_open = saved["urlopen"]
         D._editor_paths = saved["editors"]
 
 

@@ -277,18 +277,20 @@ finally:
 # 8. `fuv-gemini opencode` launcher (issue #35): starts serve if needed, reuses if running, stops on exit
 _old_which = cli._shutil.which
 _old_status = cli.serve_status
+_old_cfg_port = cli.configured_port
 _old_popen = cli.subprocess.Popen
 _old_run = cli.subprocess.run
 _old_sleep = cli._time.sleep
 try:
+    cli.configured_port = lambda default=None, files=None: default
     # 8a. missing opencode binary
     cli._shutil.which = lambda name: None
     r = run_cli(["opencode"])
     ok(r["code"] == 1 and "not found on PATH" in r["err"], "opencode: errors clearly when opencode is not on PATH")
 
-    # 8b. invalid --port
+    # 8b. invalid --port (both forms)
     cli._shutil.which = lambda name: "/usr/bin/opencode"
-    for bad_args in [["opencode", "--port"], ["opencode", "--port", "abc"], ["opencode", "--port", "70000"]]:
+    for bad_args in [["opencode", "--port"], ["opencode", "--port="], ["opencode", "--port", "abc"], ["opencode", "--port=70000"]]:
         r = run_cli(bad_args)
         ok(r["code"] == 1 and "usage: fuv-gemini opencode" in r["err"], "opencode: rejects bad port %r" % (bad_args,))
 
@@ -297,21 +299,22 @@ try:
     r = run_cli(["opencode"])
     ok(r["code"] == 1 and "another program" in r["err"], "opencode: refuses when another program owns the port")
 
-    # 8d. serve already running -> reuses it, does not spawn Popen, forwards args and exit code
+    # 8d. serve already running -> reuses it, sets NO_PROXY, forwards args and exit code
     popen_calls, run_calls = [], []
     cli.serve_status = lambda port: "running"
     cli.subprocess.Popen = lambda *a, **k: popen_calls.append((a, k))
     def _fake_run(cmd, **k):
-        run_calls.append(cmd)
+        run_calls.append((cmd, k.get("env")))
         class _R:
             returncode = 0
         return _R()
     cli.subprocess.run = _fake_run
     r = run_cli(["opencode", "--", "--continue"])
-    ok(r["code"] == 0 and not popen_calls and run_calls == [["/usr/bin/opencode", "--continue"]],
-       "opencode: reuses running serve and forwards args")
+    ok(r["code"] == 0 and not popen_calls and run_calls[0][0] == ["/usr/bin/opencode", "--continue"]
+       and "127.0.0.1" in run_calls[0][1].get("NO_PROXY", ""),
+       "opencode: reuses running serve, sets NO_PROXY, and forwards args")
 
-    # 8e. serve down -> spawns serve, waits for ready, runs opencode, terminates serve on exit
+    # 8e. serve down -> spawns isolated serve (--port=N), waits for ready, runs opencode, stops serve on exit
     states = iter(["down", "down", "running"])
     cli.serve_status = lambda port: next(states, "running")
     cli._time.sleep = lambda s: None
@@ -319,29 +322,47 @@ try:
     class _FakeProc:
         def __init__(self, cmd, **kw):
             self.cmd = cmd
+            self.pid = 4242
             self.alive = True
-            events.append(("spawn", cmd))
+            events.append(("spawn", cmd, kw))
         def poll(self):
             return None if self.alive else 0
         def terminate(self):
             events.append(("terminate",))
             self.alive = False
         def wait(self, timeout=None):
+            self.alive = False
             return 0
         def kill(self):
             events.append(("kill",))
             self.alive = False
     cli.subprocess.Popen = lambda cmd, **kw: _FakeProc(cmd, **kw)
     run_calls.clear()
-    r = run_cli(["opencode", "--port", "8811", "my-project"])
-    ok(r["code"] == 0 and events[0][0] == "spawn" and "8811" in events[0][1]
-       and run_calls == [["/usr/bin/opencode", "my-project"]] and ("terminate",) in events,
-       "opencode: starts serve when down, waits until ready, runs opencode, stops serve on exit")
+    r = run_cli(["opencode", "--port=8811", "my-project"])
+    spawn_kw = events[0][2]
+    isolated = bool(spawn_kw.get("creationflags")) if sys.platform == "win32" else bool(spawn_kw.get("start_new_session"))
+    stopped = (any(c[0][0] == "taskkill" and "4242" in c[0] for c in run_calls) if sys.platform == "win32" else ("terminate",) in events)
+    ok(r["code"] == 0 and events[0][0] == "spawn" and "8811" in events[0][1] and isolated
+       and run_calls[0][0] == ["/usr/bin/opencode", "my-project"] and stopped,
+       "opencode: starts isolated serve (--port=N), runs opencode, stops serve on exit")
 
-    # 8f. serve exits immediately on startup -> reports error, never runs opencode
+    # 8f. startup bind race: child serve exits because another serve won the port -> attaches instead of failing
+    race_states = iter(["down", "running"])
+    cli.serve_status = lambda port: next(race_states, "running")
+    class _RaceProc:
+        def __init__(self, cmd, **kw): self.pid = 5151
+        def poll(self): return 1
+    cli.subprocess.Popen = lambda cmd, **kw: _RaceProc(cmd, **kw)
+    run_calls.clear()
+    r = run_cli(["opencode"])
+    ok(r["code"] == 0 and run_calls[0][0] == ["/usr/bin/opencode"],
+       "opencode: handles startup bind race by reusing the running serve")
+
+    # 8g. serve exits immediately on startup and port is still down -> reports error, never runs opencode
     cli.serve_status = lambda port: "down"
     class _DeadProc:
         def __init__(self, cmd, stdout=None, **kw):
+            self.pid = 6161
             if stdout is not None:
                 stdout.write(b"fuv-gemini serve: No FUV settings yet\n")
                 stdout.flush()
@@ -352,9 +373,18 @@ try:
     r = run_cli(["opencode"])
     ok(r["code"] == 1 and "failed to start fuv-gemini serve" in r["err"] and "No FUV settings yet" in r["err"] and not run_calls,
        "opencode: reports serve startup failure and does not launch opencode")
+
+    # 8h. defaults to configured_port() when --port is omitted
+    seen_ports = []
+    cli.configured_port = lambda default=None, files=None: 8822
+    cli.serve_status = lambda port: (seen_ports.append(port) or "running")
+    run_calls.clear()
+    r = run_cli(["opencode"])
+    ok(r["code"] == 0 and seen_ports == [8822], "opencode: uses configured_port when --port is omitted")
 finally:
     cli._shutil.which = _old_which
     cli.serve_status = _old_status
+    cli.configured_port = _old_cfg_port
     cli.subprocess.Popen = _old_popen
     cli.subprocess.run = _old_run
     cli._time.sleep = _old_sleep

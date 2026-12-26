@@ -1,12 +1,13 @@
 """fuv-gemini doctor: read-only check of settings, gcloud, sign-in, Google, serve, and editor configs."""
 import json, os, shutil, socket, sys, urllib.error, urllib.request
-from . import auth, config, serve, transport
+from . import auth, config, ocfg, serve, transport
+
+_local_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 def _editor_paths():
     out = []
-    for name in ("opencode.json", "opencode.jsonc"):
-        p = os.path.expanduser(os.path.join("~/.config/opencode", name))
+    for p in ocfg.config_files():
         if os.path.isfile(p):
             out.append(("OpenCode", p))
     zed = (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Zed", "settings.json")
@@ -34,10 +35,10 @@ def _check_google(tok):
 
 
 def serve_status(port):
-    """Check what is listening on 127.0.0.1:port: returns 'running', 'down', or 'other'."""
+    """Check what is listening on 127.0.0.1:port (bypassing proxies): 'running', 'down', or 'other'."""
     url = "http://127.0.0.1:%d/v1/models" % port
     try:
-        with urllib.request.urlopen(url, timeout=3) as r:
+        with _local_open(url, timeout=3) as r:
             data = json.loads(r.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError:
         return "other"
@@ -115,7 +116,7 @@ def doctor(port=None):
                 continue
             if target in text or "localhost:%d" % port in text:
                 print("note %s (%s) points at %s" % (name, path, target))
-                if target not in text:
+                if "localhost:%d" % port in text:
                     print("note %s uses localhost:%d; prefer http://127.0.0.1:%d/v1 to avoid IPv6 ::1 connection errors" % (name, port, port))
             else:
                 print("note %s (%s) does not point at %s" % (name, path, target))

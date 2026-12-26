@@ -86,6 +86,35 @@ def _ours(provider, port):
     return re.match(r"https?://(127\.0\.0\.1|localhost):%d(/|$)" % port, url) is not None
 
 
+def configured_port(default=None, files=None):
+    """Return the local port configured for fuv-gemini serve in OpenCode's config, or default."""
+    paths = list(files) if files is not None else ["opencode.json", "opencode.jsonc"] + config_files()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = _Parser(f.read()).value()
+        except (OSError, ValueError, IndexError, UnicodeDecodeError):
+            continue
+        providers = cfg.get("provider") if isinstance(cfg, dict) else None
+        if not isinstance(providers, dict):
+            continue
+        ordered = [providers["fuv"]] if "fuv" in providers else []
+        ordered += [v for k, v in providers.items() if k != "fuv"]
+        for prov in ordered:
+            if not isinstance(prov, dict):
+                continue
+            url = str(((prov.get("options") or {}).get("baseURL") or ""))
+            m = re.match(r"https?://(?:127\.0\.0\.1|localhost):(\d+)(?:/|$)", url)
+            if not m:
+                continue
+            models = prov.get("models")
+            if prov is providers.get("fuv") or (isinstance(models, dict) and "neon" in models):
+                port = int(m.group(1))
+                if 1 <= port <= 65535:
+                    return port
+    return default
+
+
 def raise_limits(port, files=None):
     """Change "context": 200000 to 250000 for this serve's models. Returns [(file, [model, ...], backup)]."""
     done = []
