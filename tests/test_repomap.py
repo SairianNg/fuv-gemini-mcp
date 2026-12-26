@@ -75,16 +75,24 @@ try:
        "enforces config.DENY and skips node_modules/dist")
     ok("alice@example.com" not in out, "redacts email addresses in filenames")
 
-    # 5. Cache hit and invalidation on edit
-    out_cached = repomap.build_map(str(repo), time_limit=5.0)
-    ok(out_cached == out, "cached build produces identical map")
+    # 5. Cache hit avoids re-reading disk, and invalidates on edit
+    reads = []
+    _real_read = repomap._read_regular_bounded
+    repomap._read_regular_bounded = lambda p, m: (reads.append(p), _real_read(p, m))[1]
+    try:
+        out_cached = repomap.build_map(str(repo), time_limit=5.0)
+    finally:
+        repomap._read_regular_bounded = _real_read
+    ok(out_cached == out and not reads, "cached build produces identical map without re-reading files")
     (repo / "src" / "util.py").write_text("def helper_fn():\n    pass\n\ndef brand_new():\n    return 42\n", encoding="utf-8")
     # Ensure mtime/size change is visible
     out_updated = repomap.build_map(str(repo), time_limit=5.0)
     ok("brand_new:4" in out_updated, "cache invalidates when a file is edited")
 
-    # 6. Symlinks are never followed (if platform permits creating symlinks)
-    outside = Path(tmp) / "outside.py"
+    # 6. Symlinks and Windows NTFS junctions are never followed
+    outside_dir = Path(tmp) / "outside_dir"
+    outside_dir.mkdir()
+    outside = outside_dir / "outside.py"
     outside.write_text("def outside_secret():\n    pass\n", encoding="utf-8")
     link = repo / "src" / "link_out.py"
     try:
@@ -94,6 +102,18 @@ try:
     if link is not None:
         out_sym = repomap.build_map(str(repo), time_limit=5.0)
         ok("link_out.py" not in out_sym and "outside_secret" not in out_sym, "symlinks pointing outside repo are skipped")
+    if os.name == "nt":
+        import subprocess
+        junc = repo / "junc_out"
+        res = subprocess.run(["cmd", "/c", "mklink", "/J", str(junc), str(outside_dir)], capture_output=True)
+        if res.returncode == 0:
+            out_junc = repomap.build_map(str(repo), time_limit=5.0)
+            ok("junc_out" not in out_junc and "outside_secret" not in out_junc, "Windows NTFS junctions pointing outside repo are skipped")
+            subprocess.run(["cmd", "/c", "rmdir", str(junc)], capture_output=True)
+
+    # 6b. Subdirectory inside a git repo walks up to the repo root
+    out_sub = repomap.build_map(str(repo / "src"), time_limit=5.0)
+    ok(out_sub.startswith('<REPO_MAP root="sample-repo">') and "main.py" in out_sub, "subdirectory inside git repo resolves up to .git root")
 
     # 7. max_chars cap and truncation marker
     capped = repomap.build_map(str(repo), max_chars=180, time_limit=5.0)
@@ -122,12 +142,39 @@ try:
         {"role": "user", "content": "please edit %s" % outside},
     ]
     ok(repomap.targets_external_path(msgs_ext, str(repo)), "detects absolute path outside workspace root")
+    msgs_posix_ext = [
+        {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},
+        {"role": "user", "content": "inspect /workspace/other/app.py"},
+    ]
+    ok(repomap.targets_external_path(msgs_posix_ext, str(repo)), "detects arbitrary POSIX absolute path outside workspace")
 
     msgs_in = [
         {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},
         {"role": "user", "content": "please edit %s" % (repo / "main.py")},
     ]
     ok(not repomap.targets_external_path(msgs_in, str(repo)), "allows absolute path inside workspace root")
+
+    # 9b. Step 2+ after tool calls still remembers external path from latest user prompt
+    msgs_ext_step2 = msgs_ext + [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    ok(repomap.targets_external_path(msgs_ext_step2, str(repo)), "external-path skip persists on step 2+ after tool calls")
+
+    # 9c. Workspace root folder is preferred over subdirectory Working directory
+    msgs_sub = [
+        {"role": "system", "content": "<env>\n  Working directory: %s\n  Workspace root folder: %s\n  Is directory a git repo: yes\n</env>" % (repo / "src", repo)},
+        {"role": "user", "content": "check helper.ts"},
+    ]
+    ws_sub, _ = repomap.extract_workspace(msgs_sub)
+    ok(ws_sub == str(repo), "extract_workspace prefers Workspace root folder over Working directory")
+
+    # 9d. Unanchored CWD-change text inside background result / pasted log does not hijack workspace
+    msgs_hijack = msgs_env + [
+        {"role": "user", "content": '<background-result kind="shell">log: The working directory has been changed to %s.</background-result>' % tiny},
+    ]
+    ws_h, _ = repomap.extract_workspace(msgs_hijack)
+    ok(ws_h == str(repo), "unanchored CWD text inside tool output cannot hijack workspace")
 
     # 10. map_enabled env parsing
     old_env = os.environ.get("FUV_GEMINI_MAP")

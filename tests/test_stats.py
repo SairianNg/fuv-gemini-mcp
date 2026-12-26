@@ -437,6 +437,7 @@ try:
     open(log_path, "w").close()
     stats.log_step("neon", ["read"], step="m1", start="typed", repo_map=True, log_path=log_path)
     stats.log_step("neon", [], step="m2", start="tool", repo_map=True, log_path=log_path)
+    stats.log_step("neon", [], step="sum1", start="summary", repo_map=False, log_path=log_path)
     stats.log_step("neon", ["glob"], step="u1", start="typed", repo_map=False, log_path=log_path)
     stats.log_step("neon", ["grep"], step="u2", start="tool", repo_map=False, log_path=log_path)
     stats.log_step("neon", [], step="u3", start="tool", repo_map=False, log_path=log_path)

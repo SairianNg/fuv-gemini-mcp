@@ -451,10 +451,15 @@ try:
     r = run_cli(["opencode", "--map", "--port=8833", "--", "--continue"])
     ok(r["code"] == 0 and map_spawns and "--map" in map_spawns[0] and "8833" in map_spawns[0],
        "opencode --map: forwards --map and --port to spawned serve")
+    cli.serve_status = lambda port: "running"
+    r_reuse_map = run_cli(["opencode", "--map"])
+    ok(r_reuse_map["code"] == 0 and "reusing already-running" in r_reuse_map["err"],
+       "opencode --map: warns when reusing an already-running serve")
 
     # 9. `fuv-gemini map` command prints <REPO_MAP> for a git repo
     r = run_cli(["map", "--dir", repo_root])
-    ok(r["code"] == 0 and '<REPO_MAP root="fuv-gemini-mcp">' in r["out"] and "</REPO_MAP>" in r["out"],
+    expected_root = '<REPO_MAP root="%s">' % os.path.basename(os.path.abspath(repo_root))
+    ok(r["code"] == 0 and expected_root in r["out"] and "</REPO_MAP>" in r["out"],
        "map: prints <REPO_MAP> for a git repo")
     r_bad = run_cli(["map", "--bad"])
     ok(r_bad["code"] != 0 and "usage: fuv-gemini map" in (r_bad["exit"] + r_bad["err"]), "map: rejects unknown flags")

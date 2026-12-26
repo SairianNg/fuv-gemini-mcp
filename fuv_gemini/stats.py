@@ -305,14 +305,15 @@ def summarize(entries):
                 continue
             if outcome == "cancelled":
                 cancelled_steps += 1
-            if e.get("repo_map"):
-                mapped_steps += 1
-                if e.get("new_user"):
-                    mapped_user_messages += 1
-            else:
-                unmapped_steps += 1
-                if e.get("new_user"):
-                    unmapped_user_messages += 1
+            if e.get("start") != "summary":
+                if e.get("repo_map"):
+                    mapped_steps += 1
+                    if e.get("new_user"):
+                        mapped_user_messages += 1
+                else:
+                    unmapped_steps += 1
+                    if e.get("new_user"):
+                        unmapped_user_messages += 1
             if e.get("new_user"):
                 user_messages += 1
                 cur_shell_streak = 0

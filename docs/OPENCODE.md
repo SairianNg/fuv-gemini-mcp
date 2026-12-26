@@ -90,7 +90,7 @@ To preview the exact `<REPO_MAP>` block that `serve` sends for a git repository,
 fuv-gemini map [--dir DIR]
 ```
 
-`fuv-gemini stats` records whether each step had the repo map enabled so you can compare `req/msg` with and without `--map`.
+`fuv-gemini stats` records whether each step had the repo map enabled so you can compare `steps/msg` with and without `--map`.
 
 ## Long chats
 

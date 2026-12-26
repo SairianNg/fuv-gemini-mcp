@@ -260,6 +260,9 @@ def _opencode_cmd(args):
         print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
               "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
+    if use_map and st == "running":
+        print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d; "
+              "--map only applies when starting serve (restart serve with --map to enable it)." % port, file=sys.stderr)
     proc, log_fh = None, None
     try:
         if st == "down":
@@ -468,9 +471,9 @@ def main():
             folder = args[1]
         elif args:
             sys.exit(_usage_hint(usage, raw_args))
-        out = build_map(folder, min_files=1)
+        out = build_map(folder)
         if not out:
-            sys.exit("fuv-gemini map: no git repository map could be built for %s" % folder)
+            sys.exit("fuv-gemini map: no git repository map for %s (requires a git repo with at least 5 eligible files)" % folder)
         print(out)
         return
     if cmd == "stats":
