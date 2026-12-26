@@ -1,5 +1,5 @@
 """The terminal command fuv-gemini."""
-import difflib, json, os, subprocess, sys, tempfile, urllib.error
+import difflib, json, os, signal, subprocess, sys, tempfile, urllib.error
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -189,13 +189,26 @@ def _stop_proc(proc):
     if proc is None or proc.poll() is not None:
         return
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+        try:
+            subprocess.run([taskkill, "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        except OSError:
+            proc.terminate()
     else:
-        proc.terminate()
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (OSError, AttributeError):
+            proc.terminate()
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        if sys.platform != "win32":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, AttributeError):
+                proc.kill()
+        else:
+            proc.kill()
         proc.wait()
 
 
@@ -236,7 +249,7 @@ def _opencode_cmd(args):
     st = serve_status(port)
     if st == "other":
         print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
-              "Stop it or run: fuv-gemini opencode --port %d" % (port, port + 1), file=sys.stderr)
+              "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
     proc, log_fh = None, None
     try:
@@ -263,7 +276,8 @@ def _opencode_cmd(args):
                 _time.sleep(0.1)
             if not ready and serve_status(port) == "running":
                 ready = True
-                proc = None
+                if proc.poll() is not None:
+                    proc = None
             if not ready:
                 _stop_proc(proc)
                 proc = None

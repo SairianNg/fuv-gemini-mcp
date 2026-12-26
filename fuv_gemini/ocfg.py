@@ -4,7 +4,7 @@ The README used to say "context": 200000. OpenCode shortens the chat at context 
 by serve's count), well under what Gemini takes, and after shortening it sends an automatic "Continue"
 that can keep a finished run busy. Only that exact old value is changed, only for providers that point
 at this serve, and the file is backed up first; comments and layout are kept (the file is JSONC)."""
-import os, re, shutil
+import json, os, re, shutil
 
 OLD_CONTEXT = 200000
 NEW_CONTEXT = 250000      # OpenCode shortens at 250K - 32K = 218K tokens, about 872K characters: under the 986K that went through
@@ -43,7 +43,10 @@ class _Parser:
         if not m:
             raise ValueError("bad string at %d" % self.i)
         self.i = m.end()
-        return re.sub(r"\\(.)", lambda x: {"n": "\n", "t": "\t"}.get(x.group(1), x.group(1)), m.group(1))
+        try:
+            return json.loads(m.group(0))
+        except ValueError:
+            return re.sub(r"\\(.)", lambda x: {"n": "\n", "t": "\t"}.get(x.group(1), x.group(1)), m.group(1))
 
     def value(self, path=()):
         self._skip()
@@ -103,7 +106,10 @@ def configured_port(default=None, files=None):
         for prov in ordered:
             if not isinstance(prov, dict):
                 continue
-            url = str(((prov.get("options") or {}).get("baseURL") or ""))
+            opts = prov.get("options")
+            if not isinstance(opts, dict):
+                continue
+            url = str(opts.get("baseURL") or "")
             m = re.match(r"https?://(?:127\.0\.0\.1|localhost):(\d+)(?:/|$)", url)
             if not m:
                 continue

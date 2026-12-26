@@ -89,9 +89,11 @@ ok(rc == 1 and "FIX  signed out: run fuv-gemini login" in out and not google_cal
 rc, out = run_doctor(urlopen=lambda url, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("refused")), port=9000)
 ok(rc == 1 and "FIX  fuv-gemini serve is not running on port 9000" in out, "doctor: serve down prints FIX and exits 1")
 
-# 5. Another program on the serve port -> distinct FIX line
+# 5. Another program on the serve port -> distinct FIX line (including non-list data)
 rc, out = run_doctor(urlopen=lambda url, timeout=0: _FakeResp({"data": [{"id": "other"}]}))
 ok(rc == 1 and "another program" in out, "doctor: non-fuv server on port is identified")
+rc, out = run_doctor(urlopen=lambda url, timeout=0: _FakeResp({"data": 1}))
+ok(rc == 1 and "another program" in out, "doctor: non-list data from another program is classified as other")
 
 # 6. Network error reaching Google -> FIX line
 rc, out = run_doctor(open=lambda req, timeout=0: (_ for _ in ()).throw(urllib.error.URLError("offline")))

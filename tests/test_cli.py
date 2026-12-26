@@ -297,22 +297,28 @@ try:
     # 8c. another program on port
     cli.serve_status = lambda port: "other"
     r = run_cli(["opencode"])
-    ok(r["code"] == 1 and "another program" in r["err"], "opencode: refuses when another program owns the port")
+    ok(r["code"] == 1 and "another program" in r["err"] and "baseURL" in r["err"],
+       "opencode: refuses when another program owns the port and mentions baseURL")
 
-    # 8d. serve already running -> reuses it, sets NO_PROXY, forwards args and exit code
+    # 8d. serve already running -> reuses it, sets NO_PROXY, forwards args and nonzero exit code
     popen_calls, run_calls = [], []
     cli.serve_status = lambda port: "running"
     cli.subprocess.Popen = lambda *a, **k: popen_calls.append((a, k))
+    rc_box = [0]
     def _fake_run(cmd, **k):
         run_calls.append((cmd, k.get("env")))
         class _R:
-            returncode = 0
+            returncode = rc_box[0]
         return _R()
     cli.subprocess.run = _fake_run
     r = run_cli(["opencode", "--", "--continue"])
     ok(r["code"] == 0 and not popen_calls and run_calls[0][0] == ["/usr/bin/opencode", "--continue"]
        and "127.0.0.1" in run_calls[0][1].get("NO_PROXY", ""),
        "opencode: reuses running serve, sets NO_PROXY, and forwards args")
+    rc_box[0] = 3
+    r = run_cli(["opencode"])
+    ok(r["code"] == 3 and not popen_calls, "opencode: forwards nonzero exit code on reuse path")
+    rc_box[0] = 0
 
     # 8e. serve down -> spawns isolated serve in pkg_root (--port=N), waits until ready, then runs opencode and stops serve
     states = iter(["down", "down", "running"])
@@ -350,7 +356,11 @@ try:
     spawn_ev = next(e for e in events if e[0] == "spawn")
     spawn_kw = spawn_ev[2]
     isolated = bool(spawn_kw.get("creationflags")) if sys.platform == "win32" else bool(spawn_kw.get("start_new_session"))
-    stopped = (any(c[0][0] == "taskkill" and "4242" in c[0] for c in run_calls) if sys.platform == "win32" else ("terminate",) in events)
+    def _was_stopped(pid_str):
+        if sys.platform == "win32":
+            return any(os.path.isabs(c[0][0]) and c[0][0].lower().endswith("taskkill.exe") and pid_str in c[0] for c in run_calls)
+        return ("terminate",) in events
+    stopped = _was_stopped("4242")
     idx_ready = events.index(("status", "running"))
     idx_run = events.index(("run", ["/usr/bin/opencode", "my-project"]))
     exhausted = next(states, None) is None
@@ -365,10 +375,22 @@ try:
         raise KeyboardInterrupt()
     cli._time.sleep = _interrupt_sleep
     r = run_cli(["opencode"])
-    stopped_on_int = (any(c[0][0] == "taskkill" and "4242" in c[0] for c in run_calls) if sys.platform == "win32" else ("terminate",) in events)
-    ok(r["code"] == 130 and stopped_on_int and not any(c[0][0] == "/usr/bin/opencode" for c in run_calls),
+    ok(r["code"] == 130 and _was_stopped("4242") and not any(c[0][0] == "/usr/bin/opencode" for c in run_calls),
        "opencode: cleans up managed serve on KeyboardInterrupt during startup polling")
     cli._time.sleep = lambda s: None
+
+    # 8e3. late-starting child becomes ready on final check while still alive -> retains handle and stops on exit
+    events.clear(); run_calls.clear()
+    late_states = iter(["down", "down", "running"])
+    cli.serve_status = lambda port: next(late_states, "running")
+    _old_mono = cli._time.monotonic
+    mono_vals = iter([0.0, 1.0, 11.0])
+    cli._time.monotonic = lambda: next(mono_vals, 11.0)
+    try:
+        r = run_cli(["opencode"])
+    finally:
+        cli._time.monotonic = _old_mono
+    ok(r["code"] == 0 and _was_stopped("4242"), "opencode: retains and stops late-starting child after polling deadline")
     cli.subprocess.run = _fake_run
 
     # 8f. startup bind race: child serve exits because another serve won the port -> attaches instead of failing

@@ -67,7 +67,11 @@ p4 = write("broken.jsonc", '{"provider": {"fuv": {"options": {"baseURL": "http:/
 ok(ocfg.raise_limits(8799, [p4]) == [] and read(p4).endswith("200000"), "a broken file is left alone")
 ok(ocfg.raise_limits(8799, [os.path.join(tmp, "missing.json")]) == [], "no config file: nothing happens")
 ok(ocfg.configured_port(8799, [p3]) == 8798, "configured_port reads custom fuv port")
-ok(ocfg.configured_port(8799, [p4, p2]) == 8799, "configured_port skips broken file and reads valid localhost port")
+ok(ocfg.configured_port(9999, [p4, p2]) == 8799, "configured_port skips broken file and reads valid localhost port")
+p5 = write("bad-opts.json", json.dumps({"provider": {"fuv": {"options": "not-an-object"}}}))
+ok(ocfg.configured_port(9999, [p5]) == 9999, "configured_port skips provider with non-object options")
+p6 = write("unicode-url.json", '{"provider": {"fuv": {"options": {"baseURL": "http://localhost\\u003a8080/v1"}}}}')
+ok(ocfg.configured_port(9999, [p6]) == 8080, "configured_port decodes JSON unicode escapes in baseURL")
 ok(ocfg.configured_port(8799, [os.path.join(tmp, "missing.json")]) == 8799, "configured_port falls back to default when missing")
 os.environ["XDG_CONFIG_HOME"] = tmp
 ok(ocfg.config_files()[0] == os.path.join(tmp, "opencode", "opencode.json"), "follows XDG_CONFIG_HOME like OpenCode")

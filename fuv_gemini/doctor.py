@@ -46,7 +46,10 @@ def serve_status(port):
         return "down"
     except ValueError:
         return "other"
-    models = [m.get("id") for m in (data.get("data") or []) if isinstance(m, dict)] if isinstance(data, dict) else []
+    items = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return "other"
+    models = [m.get("id") for m in items if isinstance(m, dict)]
     return "running" if "neon" in models else "other"
 
 
