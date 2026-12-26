@@ -1,9 +1,9 @@
 """Offline unit tests for fuv_gemini/askmap.py (the repo map built for the request at hand)."""
-import os, shutil, sys, tempfile
+import os, shutil, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from fuv_gemini import askmap, serve
+from fuv_gemini import askmap, config, repomap, serve
 
 fails = []
 
@@ -72,8 +72,67 @@ try:
     (plain / "index.html").write_text(page + "<!-- filler -->\n" * 1500, encoding="utf-8")
     grown = askmap.build(str(plain), ["draw the pelican"])
     ok("index.html:3-" in grown and "4:       ctx.fill();" in grown and len(grown) < 12000, "in a big page, a function inside <script> is found")
-    ok(askmap.build(str(Path.home()), ["x"]) == "" or (Path.home() / ".git").exists(), "the home folder gets no map")
-    for i in range(askmap.LOOSE_FILES):
+    home, saved = Path(tmp) / "home", {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+    (home / ".git").mkdir(parents=True)
+    (home / "private.py").write_text("def private(): pass\n", encoding="utf-8")
+    try:
+        os.environ.update(HOME=str(home), USERPROFILE=str(home))
+        ok(askmap.build(str(home), ["private"]) == "", "the home folder gets no map, even with git")
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+    ok("private" in askmap.build(str(home), ["private"]), "the same folder does once it isn't the home folder")
+
+    cfg = Path(tmp) / "cfg"
+    cfg.mkdir()
+    (cfg / "app.py").write_text("x = 1\n", encoding="utf-8")
+    for name in ("settings.json", "fuv-settings.json", "fuv-wif-login.json"):
+        (cfg / name).write_text('{"project": "my-private-id"}\n', encoding="utf-8")
+    c = askmap.build(str(cfg), [])
+    ok("1: x = 1" in c and "settings.json" in c and "my-private-id" not in c, "settings files are listed but not shown")
+
+    files, _ = askmap._scan(cfg.resolve())
+    (cfg / "app.py").write_text("y = 2\n" * 4000, encoding="utf-8")
+    ok(askmap._whole(cfg.resolve(), files) == "", "a file that grew after the scan isn't shown whole")
+
+    # A parent folder swapped for a link between the scan and the read (samestat/realpath are checked on the opened file)
+    inside, outside = Path(tmp) / "swap" / "src", Path(tmp) / "outside"
+    for d, text in ((inside, "def mine(): pass\n"), (outside, "def outside_secret(): pass\n")):
+        d.mkdir(parents=True)
+        (d / "a.py").write_text(text, encoding="utf-8")
+    root = inside.parent.resolve()
+    files, _ = askmap._scan(root)
+    ok([f[0] for f in files] == ["src/a.py"] and "mine" in askmap._whole(root, files), "before the swap the file is shown")
+    inside.rename(root / "old")
+    try:
+        os.symlink(str(outside), str(inside), target_is_directory=True)
+        linked = True
+    except (OSError, NotImplementedError):
+        import subprocess
+        linked = os.name == "nt" and subprocess.run(["cmd", "/c", "mklink", "/J", str(inside), str(outside)], capture_output=True).returncode == 0
+    if linked:
+        ok((inside / "a.py").read_text(encoding="utf-8").startswith("def outside_secret"), "the swapped folder leads outside")
+        ok(askmap._whole(root, files) == "" and not askmap._load(root, files), "neither read path follows it")
+        ok(repomap._read_regular_bounded(str(root / "old" / "a.py"), 1000, root).strip() == "def mine(): pass", "files inside are still read")
+        os.unlink(str(inside)) if inside.is_symlink() else os.rmdir(str(inside))
+
+    t0 = time.monotonic()
+    askmap._doc("def f" + "(" * 20000, 0)
+    ok(time.monotonic() - t0 < .5, "a malformed function header is given up on quickly")
+    ok(askmap._doc('def f(\n    a: int = 1,\n    b=(2, 3),\n) -> dict:\n    """Two words."""\n', 0) == "Two words.", "a header over several lines keeps its description")
+    ok(askmap._doc('def f(a="x", b=\'y\'):\n    """Two words."""\n', 0) == "Two words.", "so does one with quoted defaults")
+
+    wide, old_max = Path(tmp) / "wide", config.MAP_SCAN_MAX
+    wide.mkdir()
+    for i in range(50):
+        (wide / ("f%02d.py" % i)).write_text("", encoding="utf-8")
+    try:
+        config.MAP_SCAN_MAX = 20
+        files, cut = askmap._scan(wide.resolve())
+        ok(cut and len(files) == 20, "one huge folder stops at the scan limit")
+    finally:
+        config.MAP_SCAN_MAX = old_max
+    for i in range(config.MAP_LOOSE_FILES):
         (plain / ("%03d.txt" % i)).write_text("x", encoding="utf-8")
     ok(askmap.build(str(plain), ["draw the pelican"]) == "", "a big folder without git gets no map")
     (plain / ".git").mkdir()

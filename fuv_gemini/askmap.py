@@ -4,13 +4,6 @@ import math, os, re, threading, time
 from . import config, repomap as R
 from .parse import _red
 
-TREE_CHARS = 2500       # the file tree
-HITS = 14               # best-matching functions listed
-CODE_TOP, CODE_LINES, CODE_CHARS = 4, 60, 6000      # functions shown in full, lines of each, all together
-SCAN_MAX, FILE_MAX, TEXT_MAX = 30000, 400_000, 30_000_000      # entries visited, bytes a file, bytes of code kept
-ALL_CHARS, ALL_FILES = 16000, 8     # a folder this small is shown whole
-LOOSE_FILES = 300       # a folder without git gets a map only up to this many files
-TIME = 1.5              # seconds for the scan, and again for reading new or changed files
 _PY = re.compile(r"^([ \t]*)(?:async[ \t]+def|def|class)[ \t]+([A-Za-z_]\w*)", re.M)
 _NAME = r"([A-Za-z_$][\w$]*)"
 _JS = re.compile(r"^()(?:export[ \t]+)?(?:default[ \t]+)?(?:declare[ \t]+)?(?:abstract[ \t]+)?(?:async[ \t]+)?(?:function[ \t]*\*?|class|interface|type|enum)[ \t]+" + _NAME
@@ -23,13 +16,14 @@ _WEB = re.compile(_JS.pattern.replace("^()", r"^([ \t]{0,8})").replace("{2,4}", 
 _WEB_EXT = {".html", ".htm", ".vue", ".svelte"}
 _JS_EXT = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"}
 _CODE = R._SOURCE_EXT | _JS_EXT
-_DOC_PY = re.compile(r'[^\n]*?(?:\([^"\']*?\)[^:\n]*)?:[ \t]*\n[ \t]*[rRuU]?("""|\'\'\')(.{0,400}?)(?:\1|\Z)', re.S)
+_SETTINGS = re.compile(r"(^|/)(fuv-)?settings\.json$|(^|/)fuv-wif-login\.json$", re.I)      # listed, never shown: often private
+_DOC_PY = re.compile(r'(?:[^\n]{0,300}?|[^(\n]{0,200}\([^"\']{0,1000}?\)[^:\n]{0,200}):[ \t]*\n[ \t]*[rRuU]?("""|\'\'\')(.{0,400}?)(?:\1|\Z)', re.S)
 _STOP = set("""a an the and or of to in on at by is are be was were it its this that these those which what where when how who why does do did
  with without from for as into out off up down one two all any some each every no not only also just than then so if else but can could should would must may
  file files function functions method methods class code line lines number name path answer use uses used using make makes add adds don't dont tests test
  give gives given get gets same like instead both other another new user users project please i we you my me your find show tell work works out way
  before after next between while raise number unchanged keep keeping its there have has had""".split())
-_LOCK, _CACHE = threading.Lock(), {}     # root -> {rel: (mtime_ns, size, n_lines, text, lower, defs)}
+_LOCK, _CACHE = threading.Lock(), {}     # root -> {rel: ((mtime_ns, ctime_ns), size, n_lines, text, lower, defs)}
 
 
 def _parts(name):
@@ -50,14 +44,20 @@ def _scan(root):
     while level:
         nxt = []
         for d, pre in level:
+            ents, full = [], False
             try:
-                ents = sorted(os.scandir(d), key=lambda e: e.name)
+                if os.path.realpath(d) != d:       # swapped for a link since it was listed
+                    continue
+                with os.scandir(d) as it:
+                    for e in it:
+                        seen += 1
+                        if seen > config.MAP_SCAN_MAX or time.monotonic() - t0 > config.MAP_TIME_LIMIT:
+                            full = True
+                            break
+                        ents.append(e)
             except OSError:
                 continue
-            for e in ents:
-                seen += 1
-                if seen > SCAN_MAX or time.monotonic() - t0 > TIME:
-                    return out, True
+            for e in sorted(ents, key=lambda e: e.name):
                 rel = pre + e.name
                 if config.DENY.search(rel) or R._is_link_or_reparse(e):
                     continue
@@ -69,6 +69,8 @@ def _scan(root):
                         out.append((rel, e.path, e.stat(follow_symlinks=False)))
                 except OSError:
                     continue
+            if full:
+                return out, True
         level = nxt
     return out, False
 
@@ -94,17 +96,17 @@ def _load(root, files):
     code_first = sorted(files, key=lambda f: (_is_test(f[0]), f[0].count("/")))
     for rel, path, st in code_first:
         ext = os.path.splitext(rel)[1].lower()
-        if ext not in _CODE or st.st_size > FILE_MAX or total > TEXT_MAX:
+        if ext not in _CODE or st.st_size > config.MAP_FILE_MAX_BYTES or total > config.MAP_TEXT_MAX_BYTES:
             continue
         c = old.get(rel)
-        if not (c and c[0] == st.st_mtime_ns and c[1] == st.st_size):
-            if time.monotonic() - t0 > TIME:
+        if not (c and c[0] == (st.st_mtime_ns, st.st_ctime_ns) and c[1] == st.st_size):
+            if time.monotonic() - t0 > config.MAP_TIME_LIMIT:
                 continue
-            text = R._read_regular_bounded(path, FILE_MAX)
+            text = R._read_regular_bounded(path, config.MAP_FILE_MAX_BYTES, root)
             if text is None:
                 continue
             text = text.replace("\r\n", "\n")
-            c = (st.st_mtime_ns, st.st_size, text.count("\n") + 1, text, text.lower(), _defs(text, ext))
+            c = ((st.st_mtime_ns, st.st_ctime_ns), st.st_size, text.count("\n") + 1, text, text.lower(), _defs(text, ext))
         new[rel] = c
         total += c[1]
     with _LOCK:
@@ -237,17 +239,19 @@ def _span(c, i):
     return a, b, lines
 
 
-def _whole(files):
+def _whole(root, files):
     """Every file with line numbers when the folder is tiny, else ""."""
-    text = [f for f in files if os.path.splitext(f[0])[1].lower() in R._TEXT_EXT | _CODE | {".svg"}]
-    if not text or len(files) > 40 or len(text) > ALL_FILES or sum(f[2].st_size for f in text) > ALL_CHARS:
+    text = [f for f in files if not _SETTINGS.search(f[0]) and os.path.splitext(f[0])[1].lower() in R._TEXT_EXT | _CODE | {".svg"}]
+    if not text or len(files) > 40 or len(text) > config.MAP_WHOLE_FILES or sum(f[2].st_size for f in text) > config.MAP_WHOLE_BYTES:
         return ""
-    out = ["Files (%d):" % len(files)] + [_red(R._CTRL_OR_TAG.sub("", x)) for x in _tree(files, TREE_CHARS)]
-    out.append("Current content of every text file, with line numbers (same as a fresh `read`; don't search or read them again):")
+    out = ["Files (%d):" % len(files)] + [_red(R._CTRL_OR_TAG.sub("", x)) for x in _tree(files, config.MAP_TREE_CHARS)]
+    out.append("Current content of the text files, with line numbers (same as a fresh `read`; don't search or read them again):")
+    left = config.MAP_WHOLE_BYTES
     for rel, path, _ in text:
-        t = R._read_regular_bounded(path, FILE_MAX)
-        if t is None:
+        t = R._read_regular_bounded(path, left, root)
+        if t is None:       # unreadable, or grew past the limit since the scan
             return ""
+        left -= len(t.encode("utf-8"))
         out.append(_red("--- %s\n%s" % (R._CTRL_OR_TAG.sub("", rel), "\n".join("%d: %s" % x for x in enumerate(t.replace("\r\n", "\n").rstrip("\n").split("\n"), 1)))).replace("</REPO_MAP", "<\\/REPO_MAP"))
     return "\n".join(out)
 
@@ -258,15 +262,15 @@ def build(folder, texts=()):
     if root is None:
         return ""
     files, cut = _scan(root)
-    if not files or not (root / ".git").exists() and (cut or len(files) > LOOSE_FILES):
+    if not files or not (root / ".git").exists() and (cut or len(files) > config.MAP_LOOSE_FILES):
         return ""
-    whole = _whole(files)
+    whole = _whole(root, files)
     if whole:
         return '<REPO_MAP root="%s">\n%s\n</REPO_MAP>' % (_red(R._clean_text(root.name)) or "repo", whole)
     data = _load(root, files)
-    out = ["Files (%d%s):" % (len(files), "+" if cut else "")] + [_red(R._CTRL_OR_TAG.sub("", x)) for x in _tree(files, TREE_CHARS)]
+    out = ["Files (%d%s):" % (len(files), "+" if cut else "")] + [_red(R._CTRL_OR_TAG.sub("", x)) for x in _tree(files, config.MAP_TREE_CHARS)]
     terms = _terms(list(texts), {d[2].lower() for c in data.values() for d in c[5]})
-    rows = _rank(data, terms)[:HITS] if terms else []
+    rows = _rank(data, terms)[:config.MAP_HITS] if terms else []
     rows = [r for r in rows if r[0] > .25 * rows[0][0]]
     if rows:
         out.append("Best matches for the words of the request (a local text search; may miss some):")
@@ -274,14 +278,14 @@ def build(folder, texts=()):
             c = data[rel]; a, b, _ = _span(c, i); d = _doc(c[3], c[5][i][3])
             out.append(_red(R._CTRL_OR_TAG.sub("", "%s:%d-%d %s%s" % (rel, c[5][i][0], b, _qual(c[5], i), "  " + d if d else ""))))
         used, shown, L = 0, {}, []
-        for s, rel, i in rows[:CODE_TOP + 4]:
+        for s, rel, i in rows[:config.MAP_CODE_TOP + 4]:
             a, b, lines = _span(data[rel], i)
-            if len(L) >= CODE_TOP or any(a <= y and x <= b for x, y in shown.get(rel, ())):
+            if len(L) >= config.MAP_CODE_TOP or any(a <= y and x <= b for x, y in shown.get(rel, ())):
                 continue
-            e = min(b, a + CODE_LINES - 1)
+            e = min(b, a + config.MAP_CODE_LINES - 1)
             body = "\n".join("%d: %s" % (k, lines[k - 1][:200]) for k in range(a, e + 1))
             if e < b: body += "\n... (to line %d)" % b
-            if used + len(body) > CODE_CHARS:
+            if used + len(body) > config.MAP_CODE_CHARS:
                 continue
             shown.setdefault(rel, []).append((a, e)); used += len(body); L.append("--- %s\n%s" % (rel, body))
         if L:

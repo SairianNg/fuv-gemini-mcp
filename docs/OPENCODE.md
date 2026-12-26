@@ -84,7 +84,7 @@ fuv-gemini serve --map
 # or set FUV_GEMINI_MAP=1
 ```
 
-With the map on, that code goes to Gemini without OpenCode asking you first. This includes a folder without git if it has at most 300 files, so don't start OpenCode with the map on in a folder of private documents. Secret files (`.env`, keys) are never included. Leave the map off for a project whose code Gemini shouldn't see unasked.
+With the map on, that code goes to Gemini without OpenCode asking you first. This includes a folder without git if it has at most 300 files, so don't start OpenCode with the map on in a folder of private documents. Secret files (`.env`, keys) are never included. `settings.json`, `fuv-settings.json` and `fuv-wif-login.json` are listed by name only. `serve` answers any program on this computer, and that program says which folder it is working in, so the same applies to every folder your account can read. Leave the map off for a project whose code Gemini shouldn't see unasked.
 
 To preview the exact `<REPO_MAP>` block that `serve` sends for a request, run:
 

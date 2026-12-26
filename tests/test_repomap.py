@@ -89,13 +89,15 @@ try:
         {"role": "user", "content": "please edit %s" % outside},
     ]
     ok(repomap.targets_external_path(msgs_ext, str(repo)), "detects absolute path outside workspace root")
-    msgs_posix_ext = [
-        {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},
-        {"role": "user", "content": "inspect /%s/other/app.py" % Path(tmp).as_posix().split("/", 1)[1]},
-    ]
-    ok(repomap.targets_external_path(msgs_posix_ext, str(repo)), "detects a POSIX absolute path outside workspace")
-    ok(not repomap.targets_external_path([msgs_posix_ext[0], {"role": "user", "content": "add a route /api-v9/users/list"}], str(repo)),
-       "a web address is not an outside path")
+    def outside_says(text, on_disk=()):
+        real_isdir, repomap.os.path.isdir = os.path.isdir, lambda p: p in on_disk
+        try:
+            return repomap.targets_external_path([msgs_env[0], {"role": "user", "content": text}], str(repo))
+        finally:
+            repomap.os.path.isdir = real_isdir
+    ok(outside_says("create /new-project/main.py") and outside_says("Look in /new-project/main.py."), "a POSIX file path counts even if its folder doesn't exist yet")
+    ok(outside_says("inspect /srv-x/other", on_disk=("/srv-x",)), "a POSIX folder path counts when its top folder exists")
+    ok(not outside_says("add a route /api-v9/users/list"), "a web address is not an outside path")
 
     msgs_in = [
         {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},

@@ -27,6 +27,7 @@ _CWD_CHANGE = re.compile(r"^The working directory has been changed to ([^\n]+?)\
 _AUTO_USER_PREFIX = ("<background-result", "<system-update>", "<conversation-checkpoint>", "The working directory has been changed to ")
 _ABS_WIN = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z]:[/\\][^\s\"'`<>|),;]+)")
 _ABS_POSIX = re.compile(r"(?<![A-Za-z0-9_.:/])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)")
+_FILE_END = re.compile(r"\.[A-Za-z]\w{0,9}\.?$")
 
 
 def map_enabled(flag=None):
@@ -94,8 +95,9 @@ def _is_link_or_reparse(ent):
     return False
 
 
-def _read_regular_bounded(path, max_bytes):
-    """Open a regular file without following symlinks and read at most max_bytes."""
+def _read_regular_bounded(path, max_bytes, root):
+    """Read at most max_bytes of a regular file. The file that was opened must be the one inside root (a resolved
+    folder), so swapping a parent folder for a link can't lead outside."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -103,7 +105,9 @@ def _read_regular_bounded(path, max_bytes):
         return None
     try:
         fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+        real = os.path.realpath(path)
+        if (not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes or Path(root) not in Path(real).parents
+                or not os.path.samestat(fst, os.stat(real, follow_symlinks=False))):
             os.close(fd)
             return None
         with os.fdopen(fd, "rb") as f:
@@ -175,8 +179,9 @@ def targets_external_path(messages, workspace_dir):
         break
     if not latest:
         return False
-    # /api/users is a web address unless the disk has an /api folder
-    found = _ABS_WIN.findall(latest) + [p for p in _ABS_POSIX.findall(latest) if os.path.isdir("/" + p.split("/")[1])]
+    # /api/users is a web address, unless it ends in a file name or the disk has an /api folder
+    found = _ABS_WIN.findall(latest) + [p for p in _ABS_POSIX.findall(latest)
+                                        if _FILE_END.search(p) or os.path.isdir("/" + p.split("/")[1])]
     for raw in found:
         cleaned = raw.rstrip(".,:;!?)")
         try:
