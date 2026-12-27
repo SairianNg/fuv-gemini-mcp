@@ -191,6 +191,48 @@ try:
         S.build_prompt = real_build
     ok(asked == ["hung up"], "already gone: the prompt isn't built, so no picture is looked at either")
 
+    # 4c. A client that stops sending but still reads gets its answer (shutdown(SHUT_WR))
+    for streaming in (True, False):
+        reset_log()
+        queue[:] = [_reply_chunk('{"final": "still here"}')]
+        payload = json.dumps({"model": "neon", "messages": USER, "tools": TOOLS, "stream": streaming}).encode()
+        with contextlib.redirect_stdout(io.StringIO()):
+            raw_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            raw_sock.sendall(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                              "Content-Length: %d\r\n\r\n" % len(payload)).encode() + payload)
+            raw_sock.shutdown(socket.SHUT_WR)
+            got = b""
+            while True:
+                part = raw_sock.recv(4096)
+                if not part:
+                    break
+                got += part
+            raw_sock.close()
+        ok(b"still here" in got and b"HTTP/1.1 200" in got, "a client that only stopped sending gets its answer (%s)" % ("stream" if streaming else "whole"))
+    queue[:] = []
+
+    # 4d. Gone during a retry: no second request
+    for code in (503, 401):
+        reset_log()
+        calls = []
+        def failing(req, timeout=None):
+            calls.append(1)
+            raise urllib.error.HTTPError("https://example", code, "no", {}, io.BytesIO(b""))
+        real_open, keep_token, keep_clear = transport._open, auth.token, auth.clear_token
+        transport._open, transport._urlopen_auth = failing, orig_urlopen
+        auth.token, auth.clear_token = lambda *a, **k: "t", lambda *a, **k: None
+        try:
+            S.answer({"model": "neon", "messages": USER, "tools": TOOLS}, gone=lambda: bool(calls))
+            how = "answered"
+        except S.HungUp:
+            how = "hung up"
+        except Exception as e:
+            how = repr(e)
+        finally:
+            transport._open, transport._urlopen_auth = real_open, fake_urlopen
+            auth.token, auth.clear_token = keep_token, keep_clear
+        ok(how == "hung up" and len(calls) == 1, "gone after a %d: no retry is sent (%s, %d)" % (code, how, len(calls)))
+
     # 5. Locally answered title and auto-Continue: 0 Gemini requests
     reset_log()
     title_msgs = [{"role": "system", "content": "You name conversations"},

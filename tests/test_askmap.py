@@ -88,6 +88,9 @@ try:
                        (6, "function f() {\n  t = `\n}\n`;\n}\nf();"), (4, "function f(a) {\n  return a.replace(/[}\"]/g, '}');\n}\nf();"),
                        (4, "const f = [\n  1, 2\n].map(x => x + 1);\nf();")):
         ok(web_span(body) == (2, want), "a web function ends where its code does: %r" % body[:32])
+    for gap in ("= /}/", "=  /}/", "=\t/}/", "= [/}/]", "= a => /}/"):
+        ok(web_span("function f(v) {\n  const p %s;\n  return  /}/.test(v);\n}\nf();" % gap) == (2, 5), "a bracket in a pattern doesn't end it: %r" % gap)
+    ok(web_span("function f(v) {\n  // }\n  return v / 2 / 3; /* } */\n}\nf();") == (2, 5), "nor one in a comment")
     ok(web_span("function f(a) {\n  b();") == (2, 3), "a function that is never closed stops at </script>")
     home, saved = Path(tmp) / "home", {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
     (home / ".git").mkdir(parents=True)
@@ -111,6 +114,18 @@ try:
     files, _ = askmap._scan(cfg.resolve())
     (cfg / "app.py").write_text("y = 2\n" * 4000, encoding="utf-8")
     ok(askmap._whole(cfg.resolve(), files) == "", "a file that grew after the scan isn't shown whole")
+
+    slow, real_read, reads = Path(tmp) / "slow", repomap._read_regular_bounded, []
+    slow.mkdir()
+    for i in range(8):
+        (slow / ("s%d.py" % i)).write_text("x = 1\n", encoding="utf-8")
+    old_limit = config.MAP_TIME_LIMIT
+    try:
+        config.MAP_TIME_LIMIT = .3
+        repomap._read_regular_bounded = lambda *a: reads.append(1) or time.sleep(.1) or real_read(*a)
+        ok("s7.py" in askmap.build(str(slow), ["x"]) and len(reads) < 6, "a slow disk: a tiny project stops reading at the limit, and doesn't start again")
+    finally:
+        config.MAP_TIME_LIMIT, repomap._read_regular_bounded = old_limit, real_read
 
     # A parent folder swapped for a link between the scan and the read (samestat/realpath are checked on the opened file)
     inside, outside = Path(tmp) / "swap" / "src", Path(tmp) / "outside"

@@ -10,13 +10,18 @@ from .parse import _DEC
 _CTX = threading.local()
 
 
+class HungUp(Exception):
+    """The program that asked has closed its connection, so nothing more is sent to Gemini for it."""
+
+
 @contextlib.contextmanager
-def request_context(caller=None, step=None, attempt=1, retry_reason=None):
+def request_context(caller=None, step=None, attempt=1, retry_reason=None, gone=None):
     """Attach caller/step/retry metadata for the Gemini request(s) made inside this block. `attempt` in the
-    yielded dict moves on with every request _assist_chunks() sends: it is the next one's number."""
+    yielded dict moves on with every request _assist_chunks() sends: it is the next one's number.
+    `gone`: asked before every request, retries included; once it says true, HungUp is raised and nothing more is sent."""
     prev = getattr(_CTX, "meta", None)
     _CTX.meta = {"caller": caller, "step": step, "attempt": attempt, "retry_reason": retry_reason,
-                 "retried_401": False, "auth_phase": False}
+                 "retried_401": False, "auth_phase": False, "gone": gone}
     try:
         yield _CTX.meta
     finally:
@@ -82,6 +87,8 @@ def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
         hdrs["Authorization"] = "Bearer " + tok
         hdrs["x-goog-user-project"] = PROJECT
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+        if meta and meta.get("gone") and meta["gone"]():
+            raise HungUp()
         t0 = _time.monotonic()
         if meta is not None:
             meta["sent"] = t0
@@ -304,7 +311,7 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
     for attempt in range(tries):
         cur_attempt = outer["attempt"]
         t0 = _time.monotonic()
-        with request_context(caller=caller, step=step, attempt=cur_attempt, retry_reason=reason):
+        with request_context(caller=caller, step=step, attempt=cur_attempt, retry_reason=reason, gone=outer.get("gone")):
             _CTX.meta["model"] = model
             _CTX.meta["log_401"] = True
             try:
@@ -333,6 +340,8 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                     _time.sleep(10 * (attempt + 1))
                     continue
                 raise RuntimeError("network error after %d tries: %s" % (tries, e))
+            except HungUp:      # not sent, so not counted
+                raise
             except Exception:
                 if not _CTX.meta["auth_phase"]:
                     _log_attempt(caller, model, "error", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])

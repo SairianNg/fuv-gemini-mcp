@@ -9,6 +9,7 @@ from . import askmap, mapaccess, ocfg, pictures, repomap, stats, transport
 from .auth import prefetch_token
 from .config import CARBON_NOTE, is_carbon
 from .parse import _parse
+from .transport import HungUp
 
 PORT = 8799
 MODELS = ("neon", "carbon", "argon", "hydrogen")
@@ -37,10 +38,6 @@ MAP_NOTE = ("The repo map is off for this folder. The map sends Gemini a list of
 
 class BadRequest(Exception):
     pass
-
-
-class HungUp(Exception):
-    """OpenCode closed the request before anything was sent to Gemini."""
 
 
 def _text(content, attachments=True):
@@ -406,7 +403,7 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
     while tries < TRIES:
         tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
-        with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason) as sent:
+        with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason, gone=gone) as sent:
             if gone():      # checked last: the map and the wait for a slot both take time
                 raise HungUp()
             text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
@@ -553,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        left = threading.Event()
+        left, self._headers_sent, self._write_lock = threading.Event(), threading.Event(), threading.Lock()
 
         def gone():
             """Has OpenCode hung up? Asks the socket, since the next "still here" line may be seconds away."""
@@ -562,7 +559,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with selectors.DefaultSelector() as sel:     # select() alone fails on Linux once many files are open
                     sel.register(self.connection, selectors.EVENT_READ)
-                    return bool(sel.select(0)) and self.connection.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)) == b""
+                    if not sel.select(0) or self.connection.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)):
+                        return False
+                return not self._still_reading(body.get("stream"))
             except BlockingIOError:
                 return False
             except (OSError, ValueError):
@@ -591,6 +590,24 @@ class Handler(BaseHTTPRequestHandler):
         log_done()
         what = box.get("err") or ", ".join(n for n, _ in box["ok"][1]) or "answer"
         print("%s: %s (%.0fs)" % (body["model"], what, time.time() - t0), flush=True)
+
+    def _still_reading(self, streaming):
+        """The other side has stopped sending. Did it close the connection, or does it still wait for the answer?
+        A closed connection refuses the bytes sent here; a waiting client skips them."""
+        if streaming and not self._headers_sent.wait(2):
+            return False
+        line = b": waiting for Gemini\n\n" if streaming else b"HTTP/1.1 100 Continue\r\n\r\n"
+        try:
+            for _ in range(2):      # the refusal comes back after the first
+                with self._write_lock:
+                    self.wfile.write(line)
+                threading.Event().wait(.05)
+            self.connection.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0))
+        except BlockingIOError:
+            pass
+        except (OSError, ValueError):
+            return False
+        return True
 
     def _usage(self, ok):    # Gemini doesn't report tokens; about 4 characters each
         p, c = ok[2] // 4, ok[3] // 4
@@ -628,12 +645,14 @@ class Handler(BaseHTTPRequestHandler):
         base = {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion.chunk", "created": int(time.time()), "model": body["model"]}
 
         def send(line):
-            self.wfile.write((line + "\n\n").encode())
-            self.wfile.flush()
+            with self._write_lock:
+                self.wfile.write((line + "\n\n").encode())
+                self.wfile.flush()
 
         def chunk(delta, finish=None):
             send("data: " + json.dumps(dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": finish}])))
         chunk({"role": "assistant", "content": ""})
+        self._headers_sent.set()
         while th.is_alive():
             th.join(KEEPALIVE)
             if th.is_alive():

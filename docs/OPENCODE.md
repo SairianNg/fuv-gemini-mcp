@@ -83,7 +83,7 @@ Gemini cannot see your project. It must search for files and open them before it
 2. finds the functions that match best
 3. sends Gemini a list of your files, the names of up to 14 of these functions, and the code of up to 4
 
-For example, you ask "why does the login fail?". The map finds functions such as `login` or `check_password` and sends their code. Gemini can often answer without a search. The compare step runs on your computer and does not use Gemini requests. If the project is very small (up to 8 text files, 16 KB together), the map sends all the text files.
+For example, you ask "why does the login fail?". The map finds functions such as `login` or `check_password` and sends their code. Gemini can often answer without a search. The compare step runs on your computer and does not use Gemini requests. If the project is very small (up to 8 text files, 16 KB together), the map sends all the text files. It only lists other files, such as `.csv`.
 
 The map helps most when Gemini must find its way, such as at the start of a new chat. It does not help much with follow-up messages.
 
@@ -110,7 +110,7 @@ fuv-gemini map [--dir DIR] "your question"
 - After you say yes, the map sends code to FUV's Gemini and does not ask again.
 - Your answer is for one project: the full git repository, or one folder without git. It is not for the folders around it.
 - The map does not send secret files (`.env`, keys). It shows only the names of `settings.json`, `fuv-settings.json` and `fuv-wif-login.json`.
-- A folder without git can have a maximum of 300 files. Do not use the map in a folder of private documents.
+- A folder without git can have a maximum of 300 files. Secret files and folders such as `node_modules` do not count. Do not use the map in a folder of private documents.
 - If your message names a path outside the project, the map sends nothing for that step. On Linux and macOS there is one exception: `/new-project/main` looks the same as a web address such as `/api/users`. If the path has no file ending and its top folder does not exist, the map still sends code from the current project.
 
 `fuv-gemini stats` shows if a step used the map, so you can compare `steps/msg` with and without it.

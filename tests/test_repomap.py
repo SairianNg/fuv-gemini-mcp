@@ -100,9 +100,13 @@ try:
     ok(not outside_says("add a route /api-v9/users/list"), "a web address is not an outside path")
     ok(outside_says("create /new-project/Makefile") and outside_says("write /new-project/Dockerfile."), "well-known file names without an ending count")
     ok(outside_says("look in ~/other/stuff") and outside_says("fix ~/other/a.py"), "a path from the home folder counts")
-    home_rel = os.path.relpath(repo, os.path.expanduser("~")).replace(os.sep, "/")
-    if not home_rel.startswith(".."):
-        ok(not outside_says("fix ~/%s/main.py" % home_rel), "unless it is inside the project")
+    old_home = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+    try:
+        os.environ.update(HOME=str(repo.parent), USERPROFILE=str(repo.parent))
+        ok(not outside_says("fix ~/%s/main.py" % repo.name) and outside_says("fix ~/%s-2/main.py" % repo.name), "unless it is inside the project")
+    finally:
+        for k, v in old_home.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
     msgs_in = [
         {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},

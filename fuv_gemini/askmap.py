@@ -20,7 +20,7 @@ _SETTINGS = re.compile(r"(^|/)(fuv-)?settings\.json$|(^|/)fuv-wif-login\.json$",
 _DOC_PY = re.compile(r'[ \t]*(?:#[^\n]*)?\n[ \t]*[rRuU]?("""|\'\'\')(.{0,400}?)(?:\1|\Z)', re.S)     # from after the header's colon
 _HEADER = re.compile(r"""#[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[()\[\]{}:\n]""")
 _WEB_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|</script"""
-                        r"""|(?:(?<=[=(,:!&|?;])|(?<=[=(,:!&|?;] )|(?<=return ))/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/|[()\[\]{};]""", re.S | re.I)
+                        r"""|(?:(?<=[=(,:!&|?;>\[{])[ \t]*|\breturn[ \t]*)/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/|[()\[\]{};]""", re.S | re.I)
 _STOP = set("""a an the and or of to in on at by is are be was were it its this that these those which what where when how who why does do did
  with without from for as into out off up down one two all any some each every no not only also just than then so if else but can could should would must may
  file files function functions method methods class code line lines number name path answer use uses used using make makes add adds don't dont tests test
@@ -95,10 +95,11 @@ def _defs(text, ext):
     return out
 
 
-def _load(root, files):
+def _load(root, files, deadline=None):
+    deadline = deadline or time.monotonic() + config.MAP_TIME_LIMIT
     with _LOCK:
         old = _CACHE.get(str(root), {})
-    new, total, t0 = {}, 0, time.monotonic()
+    new, total = {}, 0
     code_first = sorted(files, key=lambda f: (_is_test(f[0]), f[0].count("/")))
     for rel, path, st in code_first:
         ext = os.path.splitext(rel)[1].lower()
@@ -106,7 +107,7 @@ def _load(root, files):
             continue
         c = old.get(rel)
         if not (c and c[0] == (st.st_mtime_ns, st.st_ctime_ns) and c[1] == st.st_size):
-            if time.monotonic() - t0 > config.MAP_TIME_LIMIT:
+            if time.monotonic() > deadline:
                 continue
             text = R._read_regular_bounded(path, config.MAP_FILE_MAX_BYTES, root)
             if text is None:
@@ -290,7 +291,7 @@ def _span(c, i, web=False):
     return a, b, lines
 
 
-def _whole(root, files):
+def _whole(root, files, deadline=None):
     """Every file with line numbers when the folder is tiny, else ""."""
     text = [f for f in files if not _SETTINGS.search(f[0]) and os.path.splitext(f[0])[1].lower() in R._TEXT_EXT | _CODE | {".svg"}]
     if not text or len(files) > 40 or len(text) > config.MAP_WHOLE_FILES or sum(f[2].st_size for f in text) > config.MAP_WHOLE_BYTES:
@@ -298,7 +299,10 @@ def _whole(root, files):
     out = ["Files (%d):" % len(files)] + [_red(R._CTRL_OR_TAG.sub("", x)) for x in _tree(files, config.MAP_TREE_CHARS)]
     out.append("Current content of the text files, with line numbers (same as a fresh `read`; don't search or read them again):")
     left = config.MAP_WHOLE_BYTES
+    deadline = deadline or time.monotonic() + config.MAP_TIME_LIMIT
     for rel, path, _ in text:
+        if time.monotonic() > deadline:
+            return ""
         t = R._read_regular_bounded(path, left, root)
         if t is None:       # unreadable, or grew past the limit since the scan
             return ""
@@ -315,10 +319,11 @@ def build(folder, texts=()):
     files, cut = _scan(root)
     if not files or not (root / ".git").exists() and (cut or len(files) > config.MAP_LOOSE_FILES):
         return ""
-    whole = _whole(root, files)
+    deadline = time.monotonic() + config.MAP_TIME_LIMIT     # for reading files, both ways together
+    whole = _whole(root, files, deadline)
     if whole:
         return '<REPO_MAP root="%s">\n%s\n</REPO_MAP>' % (_red(R._clean_text(root.name)) or "repo", whole)
-    data = _load(root, files)
+    data = _load(root, files, deadline)
     out = ["Files (%d%s):" % (len(files), "+" if cut else "")] + [_red(R._CTRL_OR_TAG.sub("", x)) for x in _tree(files, config.MAP_TREE_CHARS)]
     terms = _terms(list(texts), {d[2].lower() for c in data.values() for d in c[5]})
     rows = _rank(data, terms)[:config.MAP_HITS] if terms else []
