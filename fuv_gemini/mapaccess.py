@@ -1,5 +1,5 @@
 """Which folders the person has allowed the repo map to send code from. No answer, or an unreadable file, means no."""
-import json, os, sys
+import json, os, struct, sys, time
 from . import config, repomap, stats
 
 
@@ -7,10 +7,21 @@ def _file():
     return os.path.join(config.DATA_DIR, "map-folders.json")
 
 
+def _patient(do):
+    """Windows won't replace a file while someone reads it, nor open one that is being replaced: try again for a second."""
+    for left in range(200, -1, -1):
+        try:
+            return do()
+        except PermissionError:
+            if os.name != "nt" or not left:
+                raise
+            time.sleep(.005)
+
+
 def read():
     """{folder: {"on": True or False (never), "folder": which folder it was}}. OSError when the file can't be read or is damaged."""
     try:
-        with open(_file(), encoding="utf-8") as f:
+        with _patient(lambda: open(_file(), encoding="utf-8")) as f:
             saved = json.load(f)
     except FileNotFoundError:
         return {}
@@ -24,16 +35,35 @@ def read():
     return saved
 
 
+def _born(path, st):
+    """When this folder was made, or None where the system doesn't say."""
+    for name, unit in (("st_birthtime_ns", 1), ("st_birthtime", 10 ** 9)):
+        if getattr(st, name, None):
+            return int(getattr(st, name) * unit)
+    if os.name == "nt":
+        return st.st_ctime_ns
+    if not sys.platform.startswith("linux"):
+        return None
+    try:        # os.stat leaves it out on Linux, so ask the C library: statx(AT_FDCWD, path, 0, STATX_BTIME, answer)
+        import ctypes
+        out = ctypes.create_string_buffer(256)
+        if ctypes.CDLL(None).statx(-100, os.fsencode(path), 0, 0x800, out) or not struct.unpack_from("=I", out, 0)[0] & 0x800:
+            return None
+        sec, nsec = struct.unpack_from("=qI", out, 80)
+        return sec * 10 ** 9 + nsec
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
 def _identity(root):
-    """What tells this folder from a different one put at the same path later. On Linux a new folder can get the number of a
-    deleted one, so there a git project is also known by when its .git was made."""
+    """What tells this folder from a different one put at the same path later. A new folder can get the number of a deleted
+    one, so the time it was made counts too."""
     out = {}
     try:
         st = os.stat(root)
-        out["number"] = st.st_ino
-        born = getattr(st, "st_birthtime_ns", None) or getattr(st, "st_birthtime", None) or (st.st_ctime_ns if os.name == "nt" else None)
+        out["number"], born = st.st_ino, _born(root, st)
         if born:
-            out["born"] = int(born)
+            out["born"] = born
         git = os.path.join(str(root), ".git")
         out["git"] = os.stat(os.path.join(git, "description") if os.path.isdir(git) else git).st_mtime_ns
     except OSError:
@@ -47,7 +77,7 @@ def _current(root, entry):
         return None
     then, now = entry["folder"], _identity(root)
     both = then.keys() & now.keys()      # `git init` in an allowed folder adds "git": still the same folder
-    if not now or any(then[k] != now[k] for k in both) or (entry["on"] and not both):
+    if not now or any(then[k] != now[k] for k in both) or entry["on"] and (not both or then.keys() - both):
         return None
     return entry["on"]
 
@@ -86,9 +116,16 @@ def save(root, answer, first=False):
         if answer is not None:
             saved[key] = {"on": answer, "folder": _identity(root)}
         tmp = "%s.%d.tmp" % (_file(), os.getpid())
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(saved, f, indent=1, ensure_ascii=False)
-        os.replace(tmp, _file())
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(saved, f, indent=1, ensure_ascii=False)
+            _patient(lambda: os.replace(tmp, _file()))
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
     return answer
 
 

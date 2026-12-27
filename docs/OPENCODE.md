@@ -98,7 +98,7 @@ To change your answer, run one of these commands in the project folder:
 | `fuv-gemini map --forget` | Your answer is deleted. You see the question the next time. |
 | `fuv-gemini map --list` | You see all your answers. |
 
-To turn the map off for all projects, start with `--no-map` or set `FUV_GEMINI_MAP=0`. If a `fuv-gemini serve` with the map on already runs, OpenCode does not start. Stop that `serve` first.
+To turn the map off for all projects, start with `--no-map` or set `FUV_GEMINI_MAP=0`. If a `fuv-gemini serve` with the map on already runs, OpenCode does not start. Stop that `serve` first. OpenCode also does not start if an older `serve` runs that cannot check your answer.
 
 **What the map sends.** Run this command to see it. The command sends nothing:
 
@@ -110,8 +110,9 @@ fuv-gemini map [--dir DIR] "your question"
 - After you say yes, the map sends code to FUV's Gemini and does not ask again.
 - `--allow` works only in a terminal, so an agent cannot say yes for you by accident. This is not a lock. A program with your user rights can change the file with your answers.
 - Your answer is for one project: the full git repository, or one folder without git. It is not for the folders around it.
-- A git project inside your project, such as a submodule, needs its own yes. The map leaves it out. It also leaves out a folder inside your project if you answered `--never` for that folder.
-- If you replace a project with a different one at the same path, the map asks again.
+- A git project inside your project, such as a submodule, needs its own yes. The map leaves it out. In a folder without git, it also leaves out a folder inside it if you answered `--never` for that folder. In a git project, one answer counts for the full project, also if you run the command in a folder inside it.
+- If you replace a project with a different one at the same path, the map asks again. On a very old Linux system, the map cannot always see the difference.
+- On macOS, type a path with the same capital letters as the folder. If not, the map can miss your answer.
 - If you turn the map off while Gemini works, the next request does not contain the map. A request that is already sent cannot be stopped.
 - The map does not send secret files (`.env`, keys). It shows only the names of `settings.json`, `fuv-settings.json` and `fuv-wif-login.json`.
 - A folder without git can have a maximum of 300 files. Secret files and folders such as `node_modules` do not count. Do not use the map in a folder of private documents.

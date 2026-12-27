@@ -254,6 +254,31 @@ _NO_CHAT = {"completion", "mcp", "debug", "providers", "auth", "agent", "upgrade
             "plugin", "plug", "db", "-h", "--help", "-v", "--version"}
 
 
+_CHAT = {"run", "web", "serve", "acp", "attach", "pr", "github"}
+
+
+def _launch_folder(args):
+    """The project folder in OpenCode's arguments, else the current one."""
+    if args and (args[0] in _CHAT or args[0] in _NO_CHAT):       # here a word is not a folder, even if there is one with that name
+        found = [b for a, b in zip(args, args[1:]) if a == "--dir"] + [a[6:] for a in args if a.startswith("--dir=")]
+    else:
+        found = [a for a in args if not a.startswith("-")]
+    return next((a for a in found if os.path.isdir(a)), ".")
+
+
+def _map_refusal(port, st, running_map, want_map, folder):
+    """Why OpenCode must not start with the serve on this port, or None."""
+    if st != "running":
+        return None
+    if not want_map and running_map is not False:
+        return ("You asked for no repo map, but fuv-gemini serve already runs on port %d with the map on, or is too old to tell. "
+                "Stop that serve and run this command again. To turn the map off only for this project, run: fuv-gemini map --never" % port)
+    if running_map is None and not mapaccess.answer_for(map_root(folder)):
+        return ("An older fuv-gemini serve runs on port %d. It does not ask before it sends code, and you did not turn on the repo map for this folder. "
+                "Stop that serve and run this command again." % port)
+    return None
+
+
 def _opencode_cmd(args):
     """Ensure fuv-gemini serve is running on PORT, run opencode, and stop serve on exit if we started it."""
     port, use_map = None, None     # use_map: True --map, False --no-map, None neither
@@ -291,12 +316,16 @@ def _opencode_cmd(args):
               "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
     want_map = map_enabled(use_map)
-    folder = next((a for a in args if not a.startswith("-") and os.path.isdir(a)), ".")
-    codes = not args or args[0] == folder or args[0] not in _NO_CHAT
-    if codes and not want_map and st == "running" and running_map is not False:
-        print("fuv-gemini opencode: OpenCode did not start. You asked for no repo map, but fuv-gemini serve already runs on port %d with the map on, or is too old to tell. "
-              "Stop that serve and run this command again. To turn the map off only for this project, run: fuv-gemini map --never" % port, file=sys.stderr)
-        return 1
+    folder = _launch_folder(args)
+    codes = not args or args[0] not in _NO_CHAT
+    if codes:
+        used = configured_port()        # --port only says where serve listens: OpenCode goes by its own settings
+        why = _map_refusal(port, st, running_map, want_map, folder)
+        if not why and used and used != port:
+            why = _map_refusal(used, *probe_serve(used), want_map, folder)
+        if why:
+            print("fuv-gemini opencode: OpenCode did not start. " + why, file=sys.stderr)
+            return 1
     if codes and want_map and (st == "down" or running_map):      # not for `opencode auth login` and the like
         try:
             mapaccess.offer(folder, hint=bool(use_map))
@@ -332,14 +361,17 @@ def _opencode_cmd(args):
             while _time.monotonic() < deadline:
                 if proc.poll() is not None:
                     break
-                if serve_status(port) == "running":
+                st, running_map = probe_serve(port)
+                if st == "running":
                     ready = True
                     break
                 _time.sleep(0.1)
-            if not ready and serve_status(port) == "running":
-                ready = True
-                if proc.poll() is not None:
-                    proc = None
+            if not ready:
+                st, running_map = probe_serve(port)
+                if st == "running":
+                    ready = True
+                    if proc.poll() is not None:
+                        proc = None
             if not ready:
                 _stop_proc(proc)
                 proc = None
@@ -347,6 +379,10 @@ def _opencode_cmd(args):
                 detail = log_fh.read().decode("utf-8", errors="replace").strip()
                 print("fuv-gemini opencode: failed to start fuv-gemini serve on port %d%s" % (
                     port, (": " + detail.splitlines()[-1]) if detail else ""), file=sys.stderr)
+                return 1
+            why = _map_refusal(port, st, running_map, want_map, folder) if codes else None
+            if why:     # another serve took the port while this one started
+                print("fuv-gemini opencode: OpenCode did not start. " + why, file=sys.stderr)
                 return 1
         return subprocess.run([opencode_bin] + list(args), env=_with_no_proxy(os.environ)).returncode
     except KeyboardInterrupt:

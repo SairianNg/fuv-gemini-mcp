@@ -63,7 +63,8 @@ try:
     meta = {}
     ok(sent(proj, meta=meta) == "" and meta.get("map_ask"), "a folder nobody allowed: nothing is sent, and the chat is told")
     ok(sent(proj, header=True) == "", "nor when a program names the folder itself")
-    n, _, out = asks(proj, "")
+    n, stdout, out = asks(proj, "")
+    ok(not stdout, "nothing goes to stdout, which may be a file")
     ok(n == 1 and str(proj.resolve()) in out and mapaccess.answer_for(proj.resolve()) is None, "Enter means not now, and names the folder")
     ok(asks(proj, EOFError)[0] == 1 and asks(proj, "maybe")[0] == 1 and sent(proj) == "", "no reply or an unclear one isn't a yes")
     n, _, err = asks(proj, "y", tty=False)
@@ -72,7 +73,6 @@ try:
     ok("private_code" in sent(proj, header=True), "and the header works too")
     ok(asks(proj, "y")[0] == 0, "it asks only once")
     ok("The repo map is on for" in asks(proj, "y")[2], "after that it says the map is on")
-    ok(not asks(proj, "y")[1], "nothing goes to stdout, which may be a file")
     ok(sent(other) == "" and sent(loose) == "", "a yes for one project doesn't cover others")
 
     asks(loose, "y")
@@ -154,6 +154,28 @@ try:
     spot.rename(tmp / "moved")
     project("new_fn")
     ok(sent(spot) == "" and "ask  " in run("--list")[1], "a different project at that path needs its own yes, and --list says so")
+    real_identity = mapaccess._identity
+    now = {"number": 7, "born": 1, "git": 5}
+    mapaccess._identity = lambda root: dict(now)
+    mapaccess.save(spot.resolve(), True)
+    for change, says in (({"born": 2}, "same number, made later"), ({"git": None}, "same number, no git any more")):
+        now = {k: v for k, v in dict({"number": 7, "born": 1, "git": 5}, **change).items() if v}
+        ok(mapaccess.answer_for(spot.resolve()) is None, "asked again: " + says)
+    mapaccess._identity = real_identity
+    ok("born" in real_identity(tmp) or sys.platform not in ("win32", "darwin"), "the time a folder was made is known")
+    loose2 = tmp / "again"
+    for i in range(20):         # Linux often gives the new folder the old number
+        loose2.mkdir()
+        (loose2 / "x.py").write_text("def again_fn(): pass\n", encoding="utf-8")
+        if i:
+            break_now = mapaccess.answer_for(loose2.resolve()) is not None and "born" in real_identity(loose2)
+            if break_now:
+                break
+        mapaccess.save(loose2.resolve(), True)
+        shutil.rmtree(loose2)
+    else:
+        break_now = False
+    ok(not break_now, "a folder without git, deleted and made again, is asked again")
     fresh = tmp / "fresh"
     fresh.mkdir()
     (fresh / "x.py").write_text("def fresh_fn(): pass\n", encoding="utf-8")
@@ -163,6 +185,30 @@ try:
     ok("fresh_fn" in sent(fresh), "git init in an allowed folder keeps the yes")
     path.write_text(json.dumps({os.path.normcase(str(proj.resolve())): True, os.path.normcase(str(other.resolve())): False}), encoding="utf-8")
     ok(sent(proj) == "" and mapaccess.answer_for(proj.resolve()) is None and mapaccess.answer_for(other.resolve()) is False, "from the first version: a yes is asked again, a never stays")
+
+    # Saving while other threads read, as serve does all the time
+    import threading
+    done, failed = threading.Event(), []
+    readers = [threading.Thread(target=lambda: [mapaccess.read() for _ in iter(lambda: done.wait(.0005), True)], daemon=True) for _ in range(6)]
+    for th in readers:
+        th.start()
+    for i in range(60):
+        try:
+            mapaccess.save(proj.resolve(), bool(i % 2))
+        except OSError as e:
+            failed.append(e)
+    done.set()
+    for th in readers:
+        th.join()
+    ok(not failed and mapaccess.answer_for(proj.resolve()) is True and not list((tmp / "data").glob("*.tmp")), "saving works while the file is being read: %s" % failed[:1])
+
+    # An automatic message doesn't bring the map back after the person named a folder outside the project
+    said = lambda c, role="user": {"role": role, "content": c}
+    first = [said("fix %s/a.py" % str(other).replace("\\", "/")), said("", "assistant"), said("Read successfully", "tool")]
+    picture = [{"type": "text", "text": "shot.png"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+    chat = lambda *more: serve._repo_map_for(first + list(more), [{}], header_folder=str(proj), enabled=True)
+    ok(not chat() and not chat(said(serve.AUTO_CONTINUE)) and not chat(said(picture)), "an automatic message doesn't bring the map back")
+    ok("private_code" in chat(said("now the private code here")), "the person's next message does")
 
     # Turned off in the middle of a step
     from fuv_gemini import transport
@@ -197,6 +243,39 @@ try:
                 serve.build_prompt = real_build
             ok("HTTP 400" in ended and "private_code" not in bodies[-1] and len(bodies) == (1 if when.endswith("first request") else 2)
                and (len(bodies) == 1 or "private_code" in bodies[0]), "turned off %s: the step goes on without the map" % when)
+        for off_at in (1, 2):
+            bodies = []
+            mapaccess.save(proj.resolve(), True)
+            def busy(req, timeout=None):
+                bodies.append(1)
+                if len(bodies) == off_at:
+                    mapaccess.save(proj.resolve(), False)
+                raise urllib.error.HTTPError("https://example", 503, "busy", {}, io.BytesIO(b""))
+            transport._open = busy
+            try:
+                serve.answer({"model": "neon", "tools": tools, "messages": [{"role": "user", "content": "private code"}]}, header_folder=str(proj), map_enabled=True)
+            except RuntimeError:
+                pass
+            ok(len(bodies) == 3, "turned off after request %d while Gemini is busy: still 3 requests at most, not %d" % (off_at, len(bodies)))
+        logged = [json.loads(x) for x in open(config.REQUESTS_LOG, encoding="utf-8")][-3:]
+        ok([(e["attempt"], e.get("retry_reason")) for e in logged] == [(1, None), (2, "503"), (3, "503")], "and they are logged as one request with two retries")
+        signed_in = []
+        transport._auth.token = lambda *a, **k: signed_in.append(1) or "t"
+        try:
+            with transport.request_context(caller="serve", gone=lambda: True):
+                transport._assist_chunks("p", "neon")
+        except transport.HungUp:
+            pass
+        ok(not signed_in, "hung up: no sign-in is started")
+        naps, left = [], [3]
+        transport._time.sleep = lambda s: naps.append(s) or left.__setitem__(0, left[0] - 1)
+        transport._open = lambda *a, **k: (_ for _ in ()).throw(urllib.error.HTTPError("x", 503, "busy", {}, io.BytesIO(b"")))
+        try:
+            with transport.request_context(caller="serve", gone=lambda: left[0] <= 0):
+                transport._assist_chunks("p", "neon")
+        except transport.HungUp:
+            pass
+        ok(naps == [1, 1, 1], "hung up during the wait for a retry: the wait ends")
     finally:
         transport._open, transport.URL, transport._auth.token, transport._time.sleep, config.REQUESTS_LOG = keep
 

@@ -205,7 +205,7 @@ try:
 
     # snap_path handles RuntimeError (e.g. symlink loops on Python 3.9-3.12) without traceback
     _old_path = snap_mod._Path
-    class _LoopPath(_old_path):
+    class _LoopPath(type(_old_path())):
         def resolve(self, strict=False):
             if self.name == "loop-snap":
                 raise RuntimeError("Symlink loop from %s" % self)
@@ -494,6 +494,37 @@ try:
     ok(run_cli(["opencode", "--no-map", "auth", "login"])["code"] == 0, "opencode --no-map auth: sends no chat, so it runs")
     _probe_rmap[0] = None
     ok(run_cli(["opencode", "--no-map"])["code"] == 1, "opencode --no-map: stops when an older serve can't tell")
+    for answer in (False, None):
+        _access.save(here, answer)
+        r = run_cli(["opencode"])
+        ok(r["code"] == 1 and "older fuv-gemini serve" in r["err"], "opencode: stops when an older serve can send code and the answer is %s" % answer)
+    ok(run_cli(["opencode", "models"])["code"] == 0, "opencode models: runs with an older serve")
+    _access.save(here, True)
+    keep_probe, keep_port = cli.probe_serve, cli.configured_port
+    try:
+        cli.configured_port = lambda default=None, files=None: 8799
+        cli.probe_serve = lambda port: ("running", port == 8799)
+        r = run_cli(["opencode", "--port", "8800", "--no-map"])
+        ok(r["code"] == 1 and "port 8799" in r["err"], "opencode --port --no-map: also looks at the port OpenCode really uses")
+        cli.configured_port = keep_port
+        states = iter([("down", None)])
+        cli.probe_serve = lambda port: next(states, ("running", True))
+        ran = len(map_spawns)
+        r = run_cli(["opencode", "--no-map"])
+        ok(r["code"] == 1 and "did not start" in r["err"] and len(map_spawns) == ran + 1, "opencode --no-map: stops when another serve takes the port first")
+    finally:
+        cli.probe_serve, cli.configured_port = keep_probe, keep_port
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        back = os.getcwd()
+        os.chdir(d)
+        try:
+            for name in ("models", "run", "app"):
+                os.mkdir(name)
+            got = [cli._launch_folder(a) for a in (["models"], ["run", "app"], ["run", "--dir", "app", "hi"], ["run", "--dir=app"], ["app"], ["-c", "app"], [])]
+            ok(got == [".", ".", "app", "app", "app", "app", "."], "opencode: finds the project folder, not a word that is also a folder: %s" % got)
+        finally:
+            os.chdir(back)
     _probe_rmap[0] = True
     os.environ["FUV_GEMINI_MAP"] = "1"
     try:

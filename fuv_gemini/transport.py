@@ -22,7 +22,8 @@ class HungUp(NotSent):
 def request_context(caller=None, step=None, attempt=1, retry_reason=None, gone=None):
     """Attach caller/step/retry metadata for the Gemini request(s) made inside this block. `attempt` in the
     yielded dict moves on with every request _assist_chunks() sends: it is the next one's number.
-    `gone`: asked before every request, retries included; once it says true, HungUp is raised and nothing more is sent."""
+    `gone`: asked before every request, retries included; once it says true, HungUp is raised and nothing more is sent.
+    The caller can set `tries` in the yielded dict; `next_reason` there says why the next request would be a retry."""
     prev = getattr(_CTX, "meta", None)
     _CTX.meta = {"caller": caller, "step": step, "attempt": attempt, "retry_reason": retry_reason,
                  "retried_401": False, "auth_phase": False, "gone": gone}
@@ -78,10 +79,25 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
 _open = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open
 
 
+def _check_gone(meta):
+    if meta and meta.get("gone") and meta["gone"]():
+        raise HungUp()
+
+
+def _pause(seconds, gone):
+    """Wait before a retry, but stop as soon as nobody waits for the answer."""
+    if not gone:
+        return _time.sleep(seconds)
+    for _ in range(seconds):
+        _check_gone({"gone": gone})
+        _time.sleep(1)
+
+
 def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
     """Open an authenticated Google request; on 401, forget the token, fetch a fresh one, and retry once."""
     meta = getattr(_CTX, "meta", None)
     for retried in (False, True):
+        _check_gone(meta)       # before the sign-in, which can open a browser
         if meta is not None:
             meta["auth_phase"] = True
         tok = _auth.token()
@@ -91,8 +107,7 @@ def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
         hdrs["Authorization"] = "Bearer " + tok
         hdrs["x-goog-user-project"] = PROJECT
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
-        if meta and meta.get("gone") and meta["gone"]():
-            raise HungUp()
+        _check_gone(meta)
         t0 = _time.monotonic()
         if meta is not None:
             meta["sent"] = t0
@@ -312,6 +327,7 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
     caller = outer.get("caller") or "unknown"
     step = outer.get("step")
     reason = outer.get("retry_reason")
+    tries = min(tries, outer.get("tries") or tries)
     for attempt in range(tries):
         cur_attempt = outer["attempt"]
         t0 = _time.monotonic()
@@ -331,8 +347,8 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                 _log_attempt(caller, model, _http_code_key(e.code), t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
                 outer["attempt"] = cur_attempt + 1 + _CTX.meta["retried_401"]
                 if e.code in (429, 500, 502, 503) and attempt < tries - 1:
-                    reason = str(e.code)
-                    _time.sleep(10 * (attempt + 1))
+                    outer["next_reason"] = reason = str(e.code)
+                    _pause(10 * (attempt + 1), outer.get("gone"))
                     continue
                 raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:300]))
             except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead) as e:
@@ -340,11 +356,13 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                     _log_attempt(caller, model, "network", t0, step, cur_attempt, reason, _CTX.meta["retried_401"])
                     outer["attempt"] = cur_attempt + 1 + _CTX.meta["retried_401"]
                 if attempt < tries - 1:
-                    reason = "network"
-                    _time.sleep(10 * (attempt + 1))
+                    outer["next_reason"] = reason = "network"
+                    _pause(10 * (attempt + 1), outer.get("gone"))
                     continue
                 raise RuntimeError("network error after %d tries: %s" % (tries, e))
-            except NotSent:      # so not counted
+            except NotSent:      # so not counted, unless a 401 came first
+                if _CTX.meta["retried_401"]:
+                    outer["attempt"], outer["next_reason"] = cur_attempt + 1, "401"
                 raise
             except Exception:
                 if not _CTX.meta["auth_phase"]:

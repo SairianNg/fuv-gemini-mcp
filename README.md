@@ -142,7 +142,7 @@ Run `fuv-gemini doctor` first.
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
 | `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` (or launch with `fuv-gemini opencode`). Check `fuv-gemini doctor` if it persists. |
-| `OpenCode did not start. You asked for no repo map` | Stop the `fuv-gemini serve` that runs, then try again |
+| `OpenCode did not start` and a line about `serve` | Stop the `fuv-gemini serve` that runs, then try again |
 | `the file with your answers is damaged` | Delete the file in the message. Then answer the repo map question again. |
 | `The token '&&' is not a valid statement separator` in OpenCode | Install PowerShell 7 ([what you need](#set-it-up)), then restart OpenCode |
 

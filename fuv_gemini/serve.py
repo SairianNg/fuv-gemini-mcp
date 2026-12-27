@@ -216,6 +216,8 @@ def _zoom(calls, gone=None):
         th.start()
     for th in ths:
         th.join()
+    if gone and gone():
+        raise HungUp()
     if errs:
         raise ValueError("%s: %s" % (ZOOM, errs[0]))
     if not any(new):
@@ -300,11 +302,25 @@ def _tool_picture(message, tool_text):
     at most the file's name: the one its `read` tool reports, or (from other tools) a bare picture file name.
     Any other words were typed, even if the result has them too."""
     parts = message.get("content")
-    if not isinstance(parts, list) or all(p.get("type") == "text" for p in parts):
+    parts = [p for p in parts if isinstance(p, dict)] if isinstance(parts, list) else []
+    if all(p.get("type") == "text" for p in parts):
         return False
     words = [str(p.get("text") or "").strip() for p in parts if p.get("type") == "text"]
     return all(not w or w.startswith("<system-update>") or _PICTURE_NAME.fullmatch(w)
                or "read successfully: %s [" % w in tool_text for w in words)
+
+
+def _without_automatic(messages, tools):
+    """The chat without the "user" messages that OpenCode wrote itself: the map goes by what the person asked."""
+    out, tool_text = [], None
+    for m in messages:
+        role = m.get("role") if isinstance(m, dict) else None
+        text = _text(m.get("content"), attachments=False) if role in ("user", "tool") else ""
+        if role == "user" and (tool_text is not None and _tool_picture(m, tool_text) or _message_kind(text, tools) != "typed"):
+            continue
+        tool_text = (tool_text or "") + "\n" + text if role == "tool" else None
+        out.append(m)
+    return out
 
 
 def _started_by(body, subagent=False):
@@ -366,6 +382,7 @@ def _repo_map_for(messages, tools, header_folder=None, enabled=None, meta=None):
     if not tools or not repomap.map_enabled(enabled):
         return ""
     ws_dir, _ = repomap.extract_workspace(messages, header_folder=header_folder)
+    messages = _without_automatic(messages, tools)
     if not ws_dir or repomap.targets_external_path(messages, ws_dir):
         return ""
     root = repomap.map_root(ws_dir)
@@ -411,20 +428,22 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
     zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
     offered = dict(tools, **{ZOOM: ZOOM_TOOL}) if zooms else tools
     prompt, why, reason, tries = build_prompt(messages, offered, repo_map=rmap, gone=gone), "", None, 0
-    attempt = 1
+    attempt, left = 1, 3        # left: requests this try may still send
     while tries < TRIES:
         tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
         try:
             with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason, gone=stop) as sent:
+                sent["tries"] = left
                 if stop():      # checked last: the map and the wait for a slot both take time
                     raise HungUp()
                 text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
         except MapOff:      # go on without the map
-            rmap, meta["repo_map"], attempt, tries = "", False, sent["attempt"], tries - 1
+            left = max(1, left - (sent["attempt"] - attempt))
+            rmap, meta["repo_map"], attempt, tries, reason = "", False, sent["attempt"], tries - 1, sent.get("next_reason", reason)
             prompt = build_prompt(messages, offered, gone=gone)
             continue
-        attempt = sent["attempt"]
+        attempt, left = sent["attempt"], 3
         if memory:
             raise RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings")
         if not tools:

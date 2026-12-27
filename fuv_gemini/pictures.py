@@ -171,6 +171,8 @@ def _get_look(key, path, gone=None):
         t0 = time.monotonic()
         val, reason = None, None
         with _LOOK_SLOTS:
+            if gone and gone():     # waiting for a turn can take minutes
+                return None
             shrunk = vision.shrink(path)
             if shrunk is None:
                 reason = "could not shrink"
@@ -255,6 +257,8 @@ def zoom(key, area, question="", gone=None):
             raise ValueError("this picture already has %d closer looks, the most allowed; answer from those" % MAX_ZOOMS)
         t0, text, reason = time.monotonic(), None, "no answer"
         with _LOOK_SLOTS:
+            if gone and gone():
+                return False
             try:
                 ask = vision.close_up(path, [v / 100 for v in a], question)
                 if ask is None:
