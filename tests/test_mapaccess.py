@@ -98,6 +98,42 @@ try:
     for bad in ("{broken", "[]", json.dumps({os.path.normcase(str(proj.resolve())): "yes"})):
         path.write_text(bad, encoding="utf-8")
         ok(sent(proj) == "", "a damaged file counts as no: %s" % bad[:8])
+        code = run("--dir", str(other), "--never")[0]
+        ok("damaged" in str(code) and path.read_text(encoding="utf-8") == bad, "and saving an answer doesn't replace it")
+        ok("damaged" in str(run("--list")[0]), "and --list says so")
+    path.unlink()
+
+    # Two terminals at once
+    import subprocess
+    prog = ("import sys; sys.path.insert(0, %r)\nfrom fuv_gemini import config, mapaccess\nconfig.DATA_DIR = %r\n"
+            "for i in range(15): mapaccess.save(sys.argv[1] + str(i), True)" % (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), config.DATA_DIR))
+    procs = [subprocess.Popen([sys.executable, "-c", prog, n]) for n in ("a", "b", "c")]
+    ok([p.wait() for p in procs] == [0, 0, 0] and len(mapaccess.folders()) == 45, "answers saved at the same time are all kept")
+    path.unlink()
+    mapaccess.at_terminal = lambda: True
+    mapaccess.input = lambda: mapaccess.save(proj.resolve(), False) is None or "y"      # "never" elsewhere while the question is open
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        mapaccess.offer(str(proj))
+    del mapaccess.input
+    ok(mapaccess.answer_for(proj.resolve()) is False and "different terminal" in err.getvalue(), "a question left open can't undo a newer answer")
+
+    # The folder becomes part of a bigger git project between the check and the map
+    (tmp / "big" / "part").mkdir(parents=True)
+    (tmp / "big" / "part" / "x.py").write_text("def mine(): pass\n", encoding="utf-8")
+    (tmp / "big" / "above.py").write_text("def above_only(): pass\n", encoding="utf-8")
+    mapaccess.save((tmp / "big" / "part").resolve(), True)
+    real_answer = mapaccess.answer_for
+    def then_git(root):
+        (tmp / "big" / ".git").mkdir(exist_ok=True)
+        return real_answer(root)
+    mapaccess.answer_for = then_git
+    try:
+        got = sent(tmp / "big" / "part")
+    finally:
+        mapaccess.answer_for = real_answer
+    ok("mine" in got and "above" not in got, "the map stays in the folder that was allowed")
+    ok(sent(tmp / "big" / "part") == "", "and the bigger project needs its own yes")
 
     body = {"model": "neon", "messages": [{"role": "user", "content": "hi"}]}
     said = serve.with_note(body, ("done", [], 5, 5), map_ask=True)

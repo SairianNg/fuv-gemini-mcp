@@ -314,8 +314,12 @@ def _whole(root, files, deadline=None):
 def build(folder, texts=()):
     """The <REPO_MAP> block for what the person typed (newest first), or "" when there is nothing to map."""
     root = R.map_root(folder)
-    if root is None:
-        return ""
+    return build_root(root, texts) if root else ""
+
+
+def build_root(root, texts=()):
+    """build() for a folder from map_root(). It isn't looked up again: serve checked the person's answer for exactly this one,
+    and _scan and _read_regular_bounded refuse it if it has become a link to somewhere else."""
     files, cut = _scan(root)
     if not files or not (root / ".git").exists() and (cut or len(files) > config.MAP_LOOSE_FILES):
         return ""

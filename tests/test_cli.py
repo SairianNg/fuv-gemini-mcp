@@ -487,8 +487,8 @@ try:
     ok(r_reuse_ok["code"] == 0 and not r_reuse_ok["err"],
        "opencode --map: no warning when reused serve already has --map")
     r_reuse_off = run_cli(["opencode", "--no-map"])
-    ok(r_reuse_off["code"] == 0 and "--no-map has no effect" in r_reuse_off["err"] and "map --never" in r_reuse_off["err"],
-       "opencode --no-map: warns when reusing a running serve that has the map on")
+    ok(r_reuse_off["code"] == 1 and "OpenCode did not start" in r_reuse_off["err"] and "map --never" in r_reuse_off["err"],
+       "opencode --no-map: stops when the running serve has the map on")
     os.environ["FUV_GEMINI_MAP"] = "1"
     try:
         r_env_match = run_cli(["opencode"])

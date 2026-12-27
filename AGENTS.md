@@ -50,6 +50,8 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
   before copying anything from `~/.cache/fuv-gemini/snap/<id>` into real files.
 - Write jobs need a `goal` (one line) and `done_when` (how to tell it worked). Give jobs a precise task, the files it needs (`pack` a whole folder, or `preload` a few), and a `checks` entry; a `probe` (your
   own JS test returning `{ok, ...numbers}`) is what lets Gemini find behaviour bugs itself.
+- The repo map sends project code to Gemini. Never run `fuv-gemini map --allow` or answer its question for the person: tell them
+  what it does and let them decide.
 - Never put `web` and `write` in the same job. Max 2 jobs at once. Keep the limits in SPEC.md;
   don't work around them.
 - `command` checks need bubblewrap and are refused on most Ubuntu machines (AppArmor); page checks
@@ -59,7 +61,7 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
 
 `bin/fuv-gemini` is a 10-line launcher; the code is the `fuv_gemini/` package (installed to
 `~/.local/share/fuv-gemini/lib/`). One module per job: `config` (ids, limits, paths), `auth`,
-`transport` (requests to Gemini), `rules` (prompt text), `notes`, `snapshot`, `parse`, `jobspec`
+`transport` (requests to Gemini), `repomap` / `askmap` / `mapaccess` (the repo map: which folder, what it sends, where the person allowed it), `rules` (prompt text), `notes`, `snapshot`, `parse`, `jobspec`
 (goal / done_when / brief files), `context` (what Gemini sees each turn: WORKSPACE, LEDGER, RECENT),
 `checks`, `loop` (the agent, incl. `pack`), `jobs` (background jobs, 2 slots), `mcp_tools` (the MCP tools),
 `mcp` (the protocol), `cli`. Which module may import which, where a change goes and what to check in a review:

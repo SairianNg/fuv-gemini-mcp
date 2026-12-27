@@ -1,22 +1,32 @@
 """Which folders the person has allowed the repo map to send code from. No answer, or an unreadable file, means no."""
-import json, os, sys, threading
-from . import config, repomap
-
-_LOCK = threading.Lock()
+import json, os, sys
+from . import config, repomap, stats
 
 
 def _file():
     return os.path.join(config.DATA_DIR, "map-folders.json")
 
 
-def folders():
-    """{folder: True (allowed) or False (never ask)}"""
+def read():
+    """{folder: True (on) or False (never)}. OSError when the file is there but can't be read or is damaged."""
     try:
         with open(_file(), encoding="utf-8") as f:
             saved = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return {k: v for k, v in saved.items() if isinstance(v, bool)} if isinstance(saved, dict) else {}
+    except ValueError:
+        saved = None
+    if not isinstance(saved, dict) or not all(isinstance(v, bool) for v in saved.values()):
+        raise OSError("the file with your answers is damaged. Delete it to start again: %s" % _file())
+    return saved
+
+
+def folders():
+    """All answers, or none when they can't be read: then nothing is allowed."""
+    try:
+        return read()
+    except OSError:
+        return {}
 
 
 def answer_for(root):
@@ -24,22 +34,27 @@ def answer_for(root):
     return folders().get(os.path.normcase(str(root)))
 
 
-def save(root, answer):
-    """Remember an answer; None forgets it."""
-    with _LOCK:
-        saved, key = folders(), os.path.normcase(str(root))
+def save(root, answer, first=False):
+    """Remember an answer; None forgets it. `first`: only if there is no answer yet. Returns the answer that now counts.
+    OSError when it could not be saved; the other answers are then left as they were."""
+    os.makedirs(config.DATA_DIR, exist_ok=True)
+    with stats._file_lock(_file()):     # other terminals too: a late write must not bring back an answer changed since
+        saved, key = read(), os.path.normcase(str(root))
+        if first and key in saved:
+            return saved[key]
         saved.pop(key, None)
         if answer is not None:
             saved[key] = answer
-        os.makedirs(config.DATA_DIR, exist_ok=True)
         tmp = "%s.%d.tmp" % (_file(), os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(saved, f, indent=1, ensure_ascii=False)
         os.replace(tmp, _file())
+    return answer
 
 
 def at_terminal():
-    """A person is typing here, rather than a program (such as an agent's shell tool) running the command."""
+    """Is this a terminal? It stops an agent's shell tool from saying yes by accident. It is not a lock: a program that
+    imitates a terminal, or edits the file itself, gets past it."""
     return bool(sys.stdin and sys.stdin.isatty())
 
 
@@ -88,11 +103,12 @@ def offer(folder, hint=False):
         reply = input().strip().lower()
     except EOFError:
         reply = ""
-    if reply in ("y", "yes"):
-        save(root, True)
+    said = True if reply in ("y", "yes") else False if reply in ("n", "no", "never") else None
+    if said is not None and save(root, said, first=True) != said:
+        _say("You answered this question in a different terminal. That answer stays: the repo map is %s." % ("off" if said else "on"))
+    elif said:
         _say("The repo map is on. It starts with your first message. To turn it off, run: fuv-gemini map --never")
-    elif reply in ("n", "no", "never"):
-        save(root, False)
+    elif said is False:
         _say("The repo map is off for this project. You will not see this question here again. To turn it on, run: fuv-gemini map --allow")
     else:
         _say("The repo map is off. You will see this question again the next time.")

@@ -98,7 +98,7 @@ To change your answer, run one of these commands in the project folder:
 | `fuv-gemini map --forget` | Your answer is deleted. You see the question the next time. |
 | `fuv-gemini map --list` | You see all your answers. |
 
-To turn the map off for all projects, start with `--no-map` or set `FUV_GEMINI_MAP=0`.
+To turn the map off for all projects, start with `--no-map` or set `FUV_GEMINI_MAP=0`. If a `fuv-gemini serve` with the map on already runs, stop it first.
 
 **What the map sends.** Run this command to see it. The command sends nothing:
 
@@ -108,6 +108,7 @@ fuv-gemini map [--dir DIR] "your question"
 
 - The map sends nothing until you say yes. OpenCode's permission settings do not control the map, because `serve` reads the files.
 - After you say yes, the map sends code to FUV's Gemini and does not ask again.
+- `--allow` works only in a terminal, so an agent cannot say yes for you by accident. This is not a lock. A program with your user rights can change the file with your answers.
 - Your answer is for one project: the full git repository, or one folder without git. It is not for the folders around it.
 - The map does not send secret files (`.env`, keys). It shows only the names of `settings.json`, `fuv-settings.json` and `fuv-wif-login.json`.
 - A folder without git can have a maximum of 300 files. Secret files and folders such as `node_modules` do not count. Do not use the map in a folder of private documents.

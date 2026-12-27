@@ -229,14 +229,17 @@ def _with_no_proxy(env):
 def _map_access_cmd(flag, folder):
     """fuv-gemini map --allow | --never | --forget | --list"""
     if flag == "--list":
-        saved = mapaccess.folders()
+        try:
+            saved = mapaccess.read()
+        except OSError as e:
+            sys.exit("fuv-gemini map: %s" % e)
         print("\n".join("%s  %s" % ("on   " if v else "never", k) for k, v in sorted(saved.items())) or "You did not turn the repo map on or off for a folder yet.")
         return
     root = map_root(folder)
     if root is None:
         sys.exit("fuv-gemini map: you cannot use the repo map in %s. The folder does not exist, or it is your home folder, the temp folder or a whole drive." % folder)
     if flag == "--allow" and not mapaccess.at_terminal():
-        sys.exit("fuv-gemini map: only a person can turn on the repo map. Run this command yourself in a terminal. On Windows, use PowerShell.")
+        sys.exit("fuv-gemini map: this command works only in a terminal. Run it yourself. On Windows, use PowerShell.")
     try:
         mapaccess.save(root, {"--allow": True, "--never": False, "--forget": None}[flag])
     except OSError as e:
@@ -285,6 +288,10 @@ def _opencode_cmd(args):
     want_map = map_enabled(use_map)
     folder = next((a for a in args if not a.startswith("-") and os.path.isdir(a)), ".")
     codes = not args or args[0] == "run" or args[0] == folder or (args[0].startswith("-") and args[0] not in ("-h", "--help", "-v", "--version"))
+    if codes and not want_map and running_map:
+        print("fuv-gemini opencode: OpenCode did not start. You asked for no repo map, but fuv-gemini serve already runs on port %d with the map on. "
+              "Stop that serve and run this command again. To turn the map off only for this project, run: fuv-gemini map --never" % port, file=sys.stderr)
+        return 1
     if codes and want_map and (st == "down" or running_map):      # not for `opencode auth login` and the like
         try:
             mapaccess.offer(folder, hint=bool(use_map))
@@ -300,9 +307,6 @@ def _opencode_cmd(args):
         elif expects and running_map is None:
             print("fuv-gemini opencode: an older fuv-gemini serve runs on port %d, so the repo map can be off. "
                   "To use the map, stop that serve and run this command again." % port, file=sys.stderr)
-        elif not want_map and running_map is True:
-            print("fuv-gemini opencode: --no-map has no effect, because fuv-gemini serve already runs on port %d with the repo map on. "
-                  "To turn the map off for this project, run: fuv-gemini map --never" % port, file=sys.stderr)
     proc, log_fh = None, None
     try:
         if st == "down":

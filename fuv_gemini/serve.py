@@ -40,7 +40,7 @@ class BadRequest(Exception):
     pass
 
 
-def _text(content, attachments=True):
+def _text(content, attachments=True, gone=None):
     """Message content is a string, or a list of parts. Pictures and files become words (pictures.py)."""
     if isinstance(content, str):
         return content
@@ -59,10 +59,10 @@ def _text(content, attachments=True):
             jobs.append((i, (f.get("file_data"), f.get("filename") or "")))
     if len(jobs) == 1:
         i, args = jobs[0]
-        out[i] = pictures.describe(*args)
+        out[i] = pictures.describe(*args, gone=gone)
     elif jobs:
         def run(idx, args):
-            out[idx] = pictures.describe(*args)
+            out[idx] = pictures.describe(*args, gone=gone)
         ths = [threading.Thread(target=run, args=(i, a), daemon=True) for i, a in jobs]
         for th in ths:
             th.start()
@@ -78,12 +78,12 @@ def _args(raw):
         return {"_raw": raw}
 
 
-def build_prompt(messages, tools, repo_map=""):
+def build_prompt(messages, tools, repo_map="", gone=None):
     """The whole chat as one prompt. The skills list is left out: long, and its tool is not offered."""
     system, chat, names = [], [], {}
     for m in messages:
         role = m.get("role")
-        text = _text(m.get("content"))
+        text = _text(m.get("content"), gone=gone)
         if role in ("system", "developer"):
             system.append(re.sub(r"<available_skills>.*?</available_skills>", "", text, flags=re.S))
         elif role == "assistant":
@@ -192,7 +192,7 @@ def _has_picture(messages):
                if isinstance(m.get("content"), list) for p in m["content"])
 
 
-def _zoom(calls):
+def _zoom(calls, gone=None):
     """Take the closer looks Gemini asked for, side by side. ValueError if a request can't be used, or nothing new came of it."""
     errs, new = [], []
     if len(calls) > 2:
@@ -204,7 +204,7 @@ def _zoom(calls):
             raise ValueError("%s: %s" % (ZOOM, e))
     def run(a):
         try:
-            new.append(pictures.zoom(a.get("picture"), a.get("area"), a.get("question")))
+            new.append(pictures.zoom(a.get("picture"), a.get("area"), a.get("question"), gone=gone))
         except ValueError as e:
             errs.append(str(e))
     ths = [threading.Thread(target=run, args=(a,), daemon=True) for a in calls]
@@ -372,7 +372,7 @@ def _repo_map_for(messages, tools, header_folder=None, enabled=None, meta=None):
         if allowed is None and meta is not None:
             meta["map_ask"] = True
         return ""
-    return askmap.build(root, askmap.query_of(messages))
+    return askmap.build_root(root, askmap.query_of(messages))
 
 
 def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gone=lambda: False):
@@ -398,7 +398,7 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
         raise HungUp()
     zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
     offered = dict(tools, **{ZOOM: ZOOM_TOOL}) if zooms else tools
-    prompt, why, reason, tries = build_prompt(messages, offered, repo_map=rmap), "", None, 0
+    prompt, why, reason, tries = build_prompt(messages, offered, repo_map=rmap, gone=gone), "", None, 0
     attempt = 1
     while tries < TRIES:
         tries += 1
@@ -422,7 +422,7 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
                 raise HungUp()
             if looks:       # ours to run: take the looks, then ask again with them in the picture's note
                 try:
-                    _zoom(looks)
+                    _zoom(looks, gone=gone)
                     zooms, why, reason, tries = zooms - 1, "", "zoom", tries - 1
                 except ValueError as e:     # counts as a failed try; the last one left is for the answer
                     why, reason = str(e), "zoom_error"
@@ -430,7 +430,7 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
                         zooms, tries, why = 0, TRIES - 1, why + ". Answer without %s" % ZOOM
                 if not zooms:
                     offered = tools
-                prompt = build_prompt(messages, offered, repo_map=rmap)
+                prompt = build_prompt(messages, offered, repo_map=rmap, gone=gone)
                 continue
             return msg, calls, len(ask), len(text)
         except ValueError as e:

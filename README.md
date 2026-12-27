@@ -14,7 +14,8 @@ terminal.
 | Ask a follow-up | `fuv-gemini -c "your follow-up"` |
 | Search the web too | `fuv-gemini --web "your question"` |
 | Chat about a folder | `fuv-gemini chat --dir my-project` |
-| Code with Gemini in OpenCode | [OpenCode guide](docs/OPENCODE.md) |
+| Code with Gemini in OpenCode | `fuv-gemini opencode` ([OpenCode guide](docs/OPENCODE.md)) |
+| Let Gemini find code faster in OpenCode | [Repo map](#repo-map), below |
 | Let Claude Code or Codex ask Gemini | [Add it to your agent](#add-it-to-claude-code-or-codex) |
 | Give Gemini a longer job | [Jobs guide](docs/JOBS.md) |
 | Find out what's wrong | `fuv-gemini doctor` |
@@ -83,6 +84,26 @@ fuv-gemini "say hi in five words"
 
 A short reply means it works.
 
+## Repo map
+
+Gemini cannot see your project. In OpenCode, it must search for files and open them before it can answer. The repo map
+gives Gemini a start. At each step, your computer finds the functions that match your last messages. Then it sends Gemini
+a list of your files and the code of up to 4 of these functions. In our tests, Gemini used 12 to 42% fewer steps.
+
+**To turn it on,** run `fuv-gemini opencode` in your project. The first time, it asks you. Type `y` and press Enter.
+
+| Command (in the project folder) | Result |
+| --- | --- |
+| `fuv-gemini map --allow` | The map is on for this project. |
+| `fuv-gemini map --never` | The map is off. You do not see the question again. |
+| `fuv-gemini map --forget` | Your answer is deleted. You see the question the next time. |
+| `fuv-gemini map --list` | You see all your answers. |
+| `fuv-gemini map "your question"` | You see what the map sends for this question. This command sends nothing. |
+
+The map sends nothing until you say yes. After that, it sends code from this project to FUV's Gemini and does not ask
+again. It does not send secret files (`.env`, keys). Do not use it in a folder of private documents.
+[More about the map](docs/OPENCODE.md#repo-map)
+
 ## Add it to Claude Code or Codex
 
 **Claude Code** on Linux or macOS:
@@ -121,11 +142,13 @@ Run `fuv-gemini doctor` first.
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
 | `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` (or launch with `fuv-gemini opencode`). Check `fuv-gemini doctor` if it persists. |
+| `OpenCode did not start. You asked for no repo map` | Stop the `fuv-gemini serve` that runs, then try again |
+| `the file with your answers is damaged` | Delete the file in the message. Then answer the repo map question again. |
 | `The token '&&' is not a valid statement separator` in OpenCode | Install PowerShell 7 ([what you need](#set-it-up)), then restart OpenCode |
 
 ## More
 
-- [OpenCode](docs/OPENCODE.md): setup, pictures, long chats
+- [OpenCode](docs/OPENCODE.md): setup, pictures, the repo map, long chats
 - [Jobs](docs/JOBS.md): longer tasks, editing safely, running your tests
 - [Sign-in help](docs/SIGN-IN.md)
 - [Every tool, command and limit](SPEC.md)
