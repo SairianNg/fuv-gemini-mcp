@@ -1,7 +1,7 @@
 """Repo map built for the request at hand: a compact file tree, the functions that best match the user's words, and
 the code of the best few, so Neon can often answer without searching. Local text matching only: no Gemini requests."""
 import math, os, re, threading, time
-from . import config, repomap as R
+from . import config, mapaccess, repomap as R
 from .parse import _red
 
 _PY = re.compile(r"^([ \t]*)(?:async[ \t]+def|def|class)[ \t]+([A-Za-z_]\w*)", re.M)
@@ -41,8 +41,9 @@ def _stem(w):
     return w[:-1] if len(w) > 3 and w[-1] == w[-2] else w
 
 
-def _scan(root):
-    """Files, folders nearest the top first, so a big folder can't hide the others."""
+def _scan(root, never=()):
+    """Files, folders nearest the top first, so a big folder can't hide the others. A git project inside this one is left out:
+    it needs its own yes. So is a folder in `never`."""
     out, level, seen, t0 = [], [(str(root), "")], 0, time.monotonic()
     while level:
         nxt = []
@@ -50,6 +51,8 @@ def _scan(root):
             ents, full = [], False
             try:
                 if os.path.realpath(d) != d:       # swapped for a link since it was listed
+                    continue
+                if pre and (os.path.lexists(os.path.join(d, ".git")) or os.path.normcase(d) in never):
                     continue
                 with os.scandir(d) as it:
                     for e in it:
@@ -320,7 +323,7 @@ def build(folder, texts=()):
 def build_root(root, texts=()):
     """build() for a folder from map_root(). It isn't looked up again: serve checked the person's answer for exactly this one,
     and _scan and _read_regular_bounded refuse it if it has become a link to somewhere else."""
-    files, cut = _scan(root)
+    files, cut = _scan(root, mapaccess.never())
     if not files or not (root / ".git").exists() and (cut or len(files) > config.MAP_LOOSE_FILES):
         return ""
     deadline = time.monotonic() + config.MAP_TIME_LIMIT     # for reading files, both ways together

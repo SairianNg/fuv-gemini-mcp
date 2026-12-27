@@ -8,7 +8,7 @@ def _file():
 
 
 def read():
-    """{folder: True (on) or False (never)}. OSError when the file is there but can't be read or is damaged."""
+    """{folder: {"on": True or False (never), "folder": which folder it was}}. OSError when the file can't be read or is damaged."""
     try:
         with open(_file(), encoding="utf-8") as f:
             saved = json.load(f)
@@ -16,22 +16,61 @@ def read():
         return {}
     except ValueError:
         saved = None
-    if not isinstance(saved, dict) or not all(isinstance(v, bool) for v in saved.values()):
+    if isinstance(saved, dict):     # the first version saved only true or false
+        saved = {k: {"on": v, "folder": {}} if isinstance(v, bool) else v for k, v in saved.items()}
+    if not isinstance(saved, dict) or not all(isinstance(v, dict) and isinstance(v.get("on"), bool)
+                                              and isinstance(v.get("folder"), dict) for v in saved.values()):
         raise OSError("the file with your answers is damaged. Delete it to start again: %s" % _file())
     return saved
 
 
-def folders():
-    """All answers, or none when they can't be read: then nothing is allowed."""
+def _identity(root):
+    """What tells this folder from a different one put at the same path later. On Linux a new folder can get the number of a
+    deleted one, so there a git project is also known by when its .git was made."""
+    out = {}
     try:
-        return read()
+        st = os.stat(root)
+        out["number"] = st.st_ino
+        born = getattr(st, "st_birthtime_ns", None) or getattr(st, "st_birthtime", None) or (st.st_ctime_ns if os.name == "nt" else None)
+        if born:
+            out["born"] = int(born)
+        git = os.path.join(str(root), ".git")
+        out["git"] = os.stat(os.path.join(git, "description") if os.path.isdir(git) else git).st_mtime_ns
     except OSError:
-        return {}
+        pass
+    return out
+
+
+def _current(root, entry):
+    """The saved answer if it was given for the folder that is there now, else None."""
+    if entry is None:
+        return None
+    then, now = entry["folder"], _identity(root)
+    both = then.keys() & now.keys()      # `git init` in an allowed folder adds "git": still the same folder
+    if not now or any(then[k] != now[k] for k in both) or (entry["on"] and not both):
+        return None
+    return entry["on"]
+
+
+def answers():
+    """{folder: True, False or None (asks again: the folder was replaced or is gone)}. OSError like read()."""
+    return {k: _current(k, v) for k, v in read().items()}
+
+
+def never():
+    """Folders with "never", so that the map of a folder around them leaves them out."""
+    try:
+        return {k for k, v in read().items() if not v["on"]}
+    except OSError:
+        return set()
 
 
 def answer_for(root):
     """True, False or None (not asked yet) for exactly this project folder: a yes doesn't cover folders above or below it."""
-    return folders().get(os.path.normcase(str(root)))
+    try:
+        return _current(root, read().get(os.path.normcase(str(root))))
+    except OSError:
+        return None
 
 
 def save(root, answer, first=False):
@@ -40,11 +79,12 @@ def save(root, answer, first=False):
     os.makedirs(config.DATA_DIR, exist_ok=True)
     with stats._file_lock(_file()):     # other terminals too: a late write must not bring back an answer changed since
         saved, key = read(), os.path.normcase(str(root))
-        if first and key in saved:
-            return saved[key]
+        there = _current(root, saved.get(key))
+        if first and there is not None:
+            return there
         saved.pop(key, None)
         if answer is not None:
-            saved[key] = answer
+            saved[key] = {"on": answer, "folder": _identity(root)}
         tmp = "%s.%d.tmp" % (_file(), os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(saved, f, indent=1, ensure_ascii=False)

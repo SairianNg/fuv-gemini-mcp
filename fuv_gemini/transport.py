@@ -10,7 +10,11 @@ from .parse import _DEC
 _CTX = threading.local()
 
 
-class HungUp(Exception):
+class NotSent(Exception):
+    """Raised by a `gone` check: this request must not go to Gemini."""
+
+
+class HungUp(NotSent):
     """The program that asked has closed its connection, so nothing more is sent to Gemini for it."""
 
 
@@ -340,7 +344,7 @@ def _assist_chunks(query, model, web=False, cut=False, timeout=300, tries=3):
                     _time.sleep(10 * (attempt + 1))
                     continue
                 raise RuntimeError("network error after %d tries: %s" % (tries, e))
-            except HungUp:      # not sent, so not counted
+            except NotSent:      # so not counted
                 raise
             except Exception:
                 if not _CTX.meta["auth_phase"]:

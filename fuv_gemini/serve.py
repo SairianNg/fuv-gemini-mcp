@@ -9,7 +9,7 @@ from . import askmap, mapaccess, ocfg, pictures, repomap, stats, transport
 from .auth import prefetch_token
 from .config import CARBON_NOTE, is_carbon
 from .parse import _parse
-from .transport import HungUp
+from .transport import HungUp, NotSent
 
 PORT = 8799
 MODELS = ("neon", "carbon", "argon", "hydrogen")
@@ -38,6 +38,10 @@ MAP_NOTE = ("The repo map is off for this folder. The map sends Gemini a list of
 
 class BadRequest(Exception):
     pass
+
+
+class MapOff(NotSent):
+    """The person turned the map off for this project after the prompt was built."""
 
 
 def _text(content, attachments=True, gone=None):
@@ -372,6 +376,8 @@ def _repo_map_for(messages, tools, header_folder=None, enabled=None, meta=None):
         if allowed is None and meta is not None:
             meta["map_ask"] = True
         return ""
+    if meta is not None:
+        meta["map_root"] = root
     return askmap.build_root(root, askmap.query_of(messages))
 
 
@@ -391,9 +397,15 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
         if meta is not None:
             meta["outcome"] = "local_continue"
         return ALREADY_DONE, [], 0, 0
+    meta = {} if meta is None else meta
     rmap = _repo_map_for(messages, tools, header_folder=header_folder, enabled=map_enabled, meta=meta)
-    if meta is not None:
-        meta["repo_map"] = bool(rmap)
+    meta["repo_map"] = bool(rmap)
+
+    def stop():
+        """Asked right before every request, retries included."""
+        if rmap and meta.get("map_root") and not mapaccess.answer_for(meta["map_root"]):
+            raise MapOff()
+        return gone()
     if gone():      # building the prompt may ask Gemini about a picture
         raise HungUp()
     zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
@@ -403,10 +415,15 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
     while tries < TRIES:
         tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
-        with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason, gone=gone) as sent:
-            if gone():      # checked last: the map and the wait for a slot both take time
-                raise HungUp()
-            text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
+        try:
+            with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason, gone=stop) as sent:
+                if stop():      # checked last: the map and the wait for a slot both take time
+                    raise HungUp()
+                text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
+        except MapOff:      # go on without the map
+            rmap, meta["repo_map"], attempt, tries = "", False, sent["attempt"], tries - 1
+            prompt = build_prompt(messages, offered, gone=gone)
+            continue
         attempt = sent["attempt"]
         if memory:
             raise RuntimeError("Gemini used saved memory in its answer. Turn off 'Reference saved memories' in Gemini Enterprise settings")

@@ -489,6 +489,12 @@ try:
     r_reuse_off = run_cli(["opencode", "--no-map"])
     ok(r_reuse_off["code"] == 1 and "OpenCode did not start" in r_reuse_off["err"] and "map --never" in r_reuse_off["err"],
        "opencode --no-map: stops when the running serve has the map on")
+    for cmd in ("web", "serve", "acp", "attach", "pr", "something-new"):
+        ok(run_cli(["opencode", "--no-map", cmd])["code"] == 1, "opencode --no-map %s: stops too" % cmd)
+    ok(run_cli(["opencode", "--no-map", "auth", "login"])["code"] == 0, "opencode --no-map auth: sends no chat, so it runs")
+    _probe_rmap[0] = None
+    ok(run_cli(["opencode", "--no-map"])["code"] == 1, "opencode --no-map: stops when an older serve can't tell")
+    _probe_rmap[0] = True
     os.environ["FUV_GEMINI_MAP"] = "1"
     try:
         r_env_match = run_cli(["opencode"])

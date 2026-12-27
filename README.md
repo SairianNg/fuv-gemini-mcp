@@ -101,7 +101,7 @@ a list of your files and the code of up to 4 of these functions. In our tests, G
 | `fuv-gemini map "your question"` | You see what the map sends for this question. This command sends nothing. |
 
 The map sends nothing until you say yes. After that, it sends code from this project to FUV's Gemini and does not ask
-again. It does not send secret files (`.env`, keys). Do not use it in a folder of private documents.
+again. It does not send secret files (`.env`, keys) or other git projects inside this one. Do not use it in a folder of private documents.
 [More about the map](docs/OPENCODE.md#repo-map)
 
 ## Add it to Claude Code or Codex

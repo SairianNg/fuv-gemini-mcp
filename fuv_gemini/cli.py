@@ -230,10 +230,10 @@ def _map_access_cmd(flag, folder):
     """fuv-gemini map --allow | --never | --forget | --list"""
     if flag == "--list":
         try:
-            saved = mapaccess.read()
+            saved = mapaccess.answers()
         except OSError as e:
             sys.exit("fuv-gemini map: %s" % e)
-        print("\n".join("%s  %s" % ("on   " if v else "never", k) for k, v in sorted(saved.items())) or "You did not turn the repo map on or off for a folder yet.")
+        print("\n".join("%s  %s" % ("on   " if v else "never" if v is False else "ask  ", k) for k, v in sorted(saved.items())) or "You did not turn the repo map on or off for a folder yet.")
         return
     root = map_root(folder)
     if root is None:
@@ -247,6 +247,11 @@ def _map_access_cmd(flag, folder):
     print({"--allow": "The repo map is on for %s. It sends code from this project to FUV's Gemini. OpenCode does not ask you each time.",
            "--never": "The repo map is off for %s. You will not see the question here again.",
            "--forget": "Your answer for %s is deleted. The repo map is off. You will see the question the next time you run fuv-gemini opencode."}[flag] % root)
+
+
+# OpenCode commands that never send a chat. Any other one, also a new one, counts as one that can send code.
+_NO_CHAT = {"completion", "mcp", "debug", "providers", "auth", "agent", "upgrade", "uninstall", "models", "stats", "export", "import", "session",
+            "plugin", "plug", "db", "-h", "--help", "-v", "--version"}
 
 
 def _opencode_cmd(args):
@@ -287,9 +292,9 @@ def _opencode_cmd(args):
         return 1
     want_map = map_enabled(use_map)
     folder = next((a for a in args if not a.startswith("-") and os.path.isdir(a)), ".")
-    codes = not args or args[0] == "run" or args[0] == folder or (args[0].startswith("-") and args[0] not in ("-h", "--help", "-v", "--version"))
-    if codes and not want_map and running_map:
-        print("fuv-gemini opencode: OpenCode did not start. You asked for no repo map, but fuv-gemini serve already runs on port %d with the map on. "
+    codes = not args or args[0] == folder or args[0] not in _NO_CHAT
+    if codes and not want_map and st == "running" and running_map is not False:
+        print("fuv-gemini opencode: OpenCode did not start. You asked for no repo map, but fuv-gemini serve already runs on port %d with the map on, or is too old to tell. "
               "Stop that serve and run this command again. To turn the map off only for this project, run: fuv-gemini map --never" % port, file=sys.stderr)
         return 1
     if codes and want_map and (st == "down" or running_map):      # not for `opencode auth login` and the like

@@ -106,9 +106,9 @@ try:
     # Two terminals at once
     import subprocess
     prog = ("import sys; sys.path.insert(0, %r)\nfrom fuv_gemini import config, mapaccess\nconfig.DATA_DIR = %r\n"
-            "for i in range(15): mapaccess.save(sys.argv[1] + str(i), True)" % (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), config.DATA_DIR))
+            "for i in range(15): mapaccess.save(sys.argv[1] + str(i), False)" % (os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), config.DATA_DIR))
     procs = [subprocess.Popen([sys.executable, "-c", prog, n]) for n in ("a", "b", "c")]
-    ok([p.wait() for p in procs] == [0, 0, 0] and len(mapaccess.folders()) == 45, "answers saved at the same time are all kept")
+    ok([p.wait() for p in procs] == [0, 0, 0] and len(mapaccess.never()) == 45, "answers saved at the same time are all kept")
     path.unlink()
     mapaccess.at_terminal = lambda: True
     mapaccess.input = lambda: mapaccess.save(proj.resolve(), False) is None or "y"      # "never" elsewhere while the question is open
@@ -117,6 +117,88 @@ try:
         mapaccess.offer(str(proj))
     del mapaccess.input
     ok(mapaccess.answer_for(proj.resolve()) is False and "different terminal" in err.getvalue(), "a question left open can't undo a newer answer")
+
+    # A project inside an allowed one needs its own yes
+    outer = tmp / "outer"
+    for sub, name, git in (("", "outer_fn", ".git"), ("inner", "inner_fn", ".git"), ("module", "module_fn", "file"), ("plain", "plain_fn", None)):
+        (outer / sub).mkdir(parents=True, exist_ok=True)
+        (outer / sub / "x.py").write_text("def %s(): pass\n" % name, encoding="utf-8")
+        if git == "file":
+            (outer / sub / ".git").write_text("gitdir: ../.git/modules/module\n", encoding="utf-8")
+        elif git:
+            (outer / sub / ".git").mkdir()
+    mapaccess.save(outer.resolve(), True)
+    got = sent(outer)
+    ok("outer_fn" in got and "plain_fn" in got and "inner" not in got and "module" not in got, "a yes doesn't cover git projects or submodules inside")
+    ok("inner" not in run("--dir", str(outer), "inner fn")[1].replace(str(outer), ""), "the preview shows the same")
+    mapaccess.save((outer / "inner").resolve(), True)
+    ok("inner_fn" in sent(outer / "inner"), "the inner project can have its own yes")
+    (tmp / "wide" / "private").mkdir(parents=True)
+    (tmp / "wide" / "a.py").write_text("def wide_fn(): pass\n", encoding="utf-8")
+    (tmp / "wide" / "private" / "b.py").write_text("def hidden_fn(): pass\n", encoding="utf-8")
+    mapaccess.save((tmp / "wide").resolve(), True)
+    mapaccess.save((tmp / "wide" / "private").resolve(), False)
+    ok("wide_fn" in sent(tmp / "wide") and "hidden_fn" not in sent(tmp / "wide"), "never also counts for a folder without git inside an allowed one")
+
+    # Another project at the same path
+    spot = tmp / "spot"
+    def project(name):
+        (spot / ".git").mkdir(parents=True)
+        (spot / ".git" / "description").write_text("x", encoding="utf-8")
+        (spot / "x.py").write_text("def %s(): pass\n" % name, encoding="utf-8")
+    project("old_fn")
+    mapaccess.save(spot.resolve(), True)
+    ok("old_fn" in sent(spot), "the project that was allowed is sent")
+    (spot / "y.py").write_text("y = 1\n", encoding="utf-8")
+    ok("old_fn" in sent(spot), "also after its files change")
+    spot.rename(tmp / "moved")
+    project("new_fn")
+    ok(sent(spot) == "" and "ask  " in run("--list")[1], "a different project at that path needs its own yes, and --list says so")
+    fresh = tmp / "fresh"
+    fresh.mkdir()
+    (fresh / "x.py").write_text("def fresh_fn(): pass\n", encoding="utf-8")
+    mapaccess.save(fresh.resolve(), True)
+    (fresh / ".git").mkdir()
+    (fresh / ".git" / "description").write_text("x", encoding="utf-8")
+    ok("fresh_fn" in sent(fresh), "git init in an allowed folder keeps the yes")
+    path.write_text(json.dumps({os.path.normcase(str(proj.resolve())): True, os.path.normcase(str(other.resolve())): False}), encoding="utf-8")
+    ok(sent(proj) == "" and mapaccess.answer_for(proj.resolve()) is None and mapaccess.answer_for(other.resolve()) is False, "from the first version: a yes is asked again, a never stays")
+
+    # Turned off in the middle of a step
+    from fuv_gemini import transport
+    tools = [{"type": "function", "function": {"name": "read", "description": "r", "parameters": {}}}]
+    keep = transport._open, transport.URL, transport._auth.token, transport._time.sleep, config.REQUESTS_LOG
+    config.REQUESTS_LOG = str(tmp / "requests.jsonl")
+    transport.URL, transport._auth.token, transport._time.sleep = "https://example.invalid", lambda *a, **k: "t", lambda s: None
+    import urllib.error
+    try:
+        for when in ("before the first request", "before a retry"):
+            bodies = []
+            mapaccess.save(proj.resolve(), True)
+            def fake_open(req, timeout=None):
+                bodies.append(req.data.decode())
+                if len(bodies) == 1 and when == "before a retry":
+                    mapaccess.save(proj.resolve(), False)
+                    raise urllib.error.HTTPError("https://example", 503, "busy", {}, io.BytesIO(b""))
+                raise urllib.error.HTTPError("https://example", 400, "enough", {}, io.BytesIO(b""))
+            transport._open = fake_open
+            real_build = serve.build_prompt
+            def build(*a, **k):
+                out = real_build(*a, **k)
+                if when == "before the first request":
+                    mapaccess.save(proj.resolve(), False)
+                return out
+            serve.build_prompt = build
+            try:
+                serve.answer({"model": "neon", "tools": tools, "messages": [{"role": "user", "content": "private code"}]}, header_folder=str(proj), map_enabled=True)
+            except RuntimeError as e:
+                ended = str(e)
+            finally:
+                serve.build_prompt = real_build
+            ok("HTTP 400" in ended and "private_code" not in bodies[-1] and len(bodies) == (1 if when.endswith("first request") else 2)
+               and (len(bodies) == 1 or "private_code" in bodies[0]), "turned off %s: the step goes on without the map" % when)
+    finally:
+        transport._open, transport.URL, transport._auth.token, transport._time.sleep, config.REQUESTS_LOG = keep
 
     # The folder becomes part of a bigger git project between the check and the map
     (tmp / "big" / "part").mkdir(parents=True)
