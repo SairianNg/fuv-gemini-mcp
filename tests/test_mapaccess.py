@@ -189,9 +189,18 @@ try:
     # Saving while other threads read, as serve does all the time
     import threading
     done, failed = threading.Event(), []
-    readers = [threading.Thread(target=lambda: [mapaccess.read() for _ in iter(lambda: done.wait(.0005), True)], daemon=True) for _ in range(6)]
+    reads = []
+    def reading():
+        while not done.wait(.0005):
+            try:
+                reads.append(mapaccess.answer_for(other.resolve()) is mapaccess.read()[os.path.normcase(str(other.resolve()))]["on"])
+            except Exception as e:
+                reads.append(e)
+    readers = [threading.Thread(target=reading, daemon=True) for _ in range(6)]
     for th in readers:
         th.start()
+    mapaccess.save(other.resolve(), False)
+    reads.clear()
     for i in range(60):
         try:
             mapaccess.save(proj.resolve(), bool(i % 2))
@@ -201,6 +210,41 @@ try:
     for th in readers:
         th.join()
     ok(not failed and mapaccess.answer_for(proj.resolve()) is True and not list((tmp / "data").glob("*.tmp")), "saving works while the file is being read: %s" % failed[:1])
+
+    ok(len(reads) > 20 and all(r is True for r in reads), "and so does reading: %d reads, %s" % (len(reads), [r for r in reads if r is not True][:1]))
+    mapaccess.save(other.resolve(), None)
+
+    # The list of folders to leave out can't be read
+    mapaccess.save((tmp / "wide").resolve(), True)
+    mapaccess.save((tmp / "wide" / "private").resolve(), False)
+    ok("wide_fn" in sent(tmp / "wide"), "the folder around it is on")
+    real_read, count = mapaccess.read, []
+    for fail_at in (1, 2, 3):
+        count.clear()
+        def failing():
+            count.append(1)
+            if len(count) == fail_at:
+                raise OSError("busy")
+            return real_read()
+        mapaccess.read = failing
+        try:
+            got = sent(tmp / "wide")
+        finally:
+            mapaccess.read = real_read
+        ok("hidden_fn" not in got, "read %d of the answers fails: the folder with never stays out" % fail_at)
+
+    # The project is replaced while the question is open
+    def replaced(name, new):
+        (tmp / name).rename(tmp / (name + "_old"))
+        (tmp / name).mkdir()
+        (tmp / name / "x.py").write_text("def %s(): pass\n" % new, encoding="utf-8")
+    (tmp / "asked").mkdir()
+    err = io.StringIO()
+    mapaccess.at_terminal, mapaccess.input = (lambda: True), (lambda: replaced("asked", "other_fn") or "y")
+    with contextlib.redirect_stderr(err):
+        mapaccess.offer(str(tmp / "asked"))
+    del mapaccess.input
+    ok(mapaccess.answer_for((tmp / "asked").resolve()) is None and "not saved" in err.getvalue(), "a yes isn't given to a project that took its place")
 
     # An automatic message doesn't bring the map back after the person named a folder outside the project
     said = lambda c, role="user": {"role": role, "content": c}
@@ -243,6 +287,34 @@ try:
                 serve.build_prompt = real_build
             ok("HTTP 400" in ended and "private_code" not in bodies[-1] and len(bodies) == (1 if when.endswith("first request") else 2)
                and (len(bodies) == 1 or "private_code" in bodies[0]), "turned off %s: the step goes on without the map" % when)
+        def first_body(folder, between):
+            bodies, real_build, first = [], serve.build_prompt, []
+            def build(*a, **k):
+                out = real_build(*a, **k)
+                if not first:
+                    first.append(1)
+                    between()
+                return out
+            def refuse(req, timeout=None):
+                bodies.append(req.data.decode())
+                raise urllib.error.HTTPError("https://example", 400, "enough", {}, io.BytesIO(b""))
+            serve.build_prompt, transport._open = build, refuse
+            try:
+                serve.answer({"model": "neon", "tools": tools, "messages": [{"role": "user", "content": "hidden fn"}]}, header_folder=str(folder), map_enabled=True)
+            except RuntimeError:
+                pass
+            finally:
+                serve.build_prompt = real_build
+            return bodies[0]
+        kid = (tmp / "wide" / "private").resolve()
+        mapaccess.save(kid, None)
+        ok("hidden_fn" in first_body(tmp / "wide", lambda: mapaccess.save(other.resolve(), False)), "an answer for a different project changes nothing")
+        ok("hidden_fn" not in first_body(tmp / "wide", lambda: mapaccess.save(kid, False)), "never for a folder inside, said during the step, counts at once")
+        (tmp / "swap").mkdir()
+        (tmp / "swap" / "x.py").write_text("def hidden_fn(): pass\n", encoding="utf-8")
+        mapaccess.save((tmp / "swap").resolve(), True)
+        ok("hidden_fn" not in first_body(tmp / "swap", lambda: replaced("swap", "new_fn") or mapaccess.save((tmp / "swap").resolve(), True)),
+           "a yes for a new project doesn't send the old one's code")
         for off_at in (1, 2):
             bodies = []
             mapaccess.save(proj.resolve(), True)

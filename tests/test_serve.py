@@ -213,7 +213,7 @@ try:
         {"role": "user", "content": "inspect mod0.py"},
     ]
     _old_map_env = os.environ.pop("FUV_GEMINI_MAP", None)
-    _old_answer_for = S.mapaccess.answer_for
+    _old_answer_for, _old_basis = S.mapaccess.answer_for, S.mapaccess.basis
     try:
         def _models_rmap_hdr():
             _c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
@@ -229,7 +229,7 @@ try:
         S.mapaccess.answer_for = lambda root: None
         ask('{"final": "ok"}', messages=_env_msgs)
         ok('<REPO_MAP root="' not in asked[0][0], "repo map: not sent from a folder nobody allowed")
-        S.mapaccess.answer_for = lambda root: True
+        S.mapaccess.answer_for = S.mapaccess.basis = lambda root: True
         ask('{"final": "ok"}', messages=_env_msgs)
         ok('<REPO_MAP root="' in asked[0][0] and "mod0.py" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
         _ext_path = os.path.join(os.path.dirname(_map_repo), "other_repo", "x.py")
@@ -242,7 +242,7 @@ try:
         ask("plain", messages=_env_msgs, tools=[])
         ok('<REPO_MAP root="' not in asked[0][0], "repo map: skipped when no tools are offered")
     finally:
-        S.mapaccess.answer_for = _old_answer_for
+        S.mapaccess.answer_for, S.mapaccess.basis = _old_answer_for, _old_basis
         srv.repo_map = None
         if _old_map_env is not None:
             os.environ["FUV_GEMINI_MAP"] = _old_map_env

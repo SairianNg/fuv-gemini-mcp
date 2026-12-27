@@ -17,7 +17,7 @@ from .jobspec import TEXT_DONE_WHEN, spec_from_text
 from . import auth as _auth
 from .auth import renew_if_old
 from .doctor import doctor, probe_serve, serve_status
-from .ocfg import configured_port
+from .ocfg import configured_port, settings_files
 from .batch import batch
 from .mcp import mcp
 from .notes import notes_call
@@ -304,8 +304,9 @@ def _opencode_cmd(args):
             args = args[step:]
         else:
             break
+    folder = _launch_folder(args)
     if port is None:
-        port = configured_port(PORT)
+        port = configured_port(PORT, settings_files(folder))
     opencode_bin = _shutil.which("opencode")
     if not opencode_bin:
         print("fuv-gemini opencode: 'opencode' was not found on PATH. Install OpenCode first, then try again.", file=sys.stderr)
@@ -316,10 +317,9 @@ def _opencode_cmd(args):
               "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
     want_map = map_enabled(use_map)
-    folder = _launch_folder(args)
     codes = not args or args[0] not in _NO_CHAT
     if codes:
-        used = configured_port()        # --port only says where serve listens: OpenCode goes by its own settings
+        used = configured_port(files=settings_files(folder))        # --port only says where serve listens: OpenCode goes by its own settings
         why = _map_refusal(port, st, running_map, want_map, folder)
         if not why and used and used != port:
             why = _map_refusal(used, *probe_serve(used), want_map, folder)

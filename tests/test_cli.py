@@ -500,12 +500,21 @@ try:
         ok(r["code"] == 1 and "older fuv-gemini serve" in r["err"], "opencode: stops when an older serve can send code and the answer is %s" % answer)
     ok(run_cli(["opencode", "models"])["code"] == 0, "opencode models: runs with an older serve")
     _access.save(here, True)
+    import tempfile
     keep_probe, keep_port = cli.probe_serve, cli.configured_port
     try:
         cli.configured_port = lambda default=None, files=None: 8799
         cli.probe_serve = lambda port: ("running", port == 8799)
         r = run_cli(["opencode", "--port", "8800", "--no-map"])
         ok(r["code"] == 1 and "port 8799" in r["err"], "opencode --port --no-map: also looks at the port OpenCode really uses")
+        cli.configured_port = _old_cfg_port
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "opencode.json"), "w") as f:
+                f.write('{"provider": {"fuv": {"options": {"baseURL": "http://127.0.0.1:8855/v1"}}}}')
+            cli.probe_serve = lambda port: ("running", port == 8855)
+            for args in ([d], ["run", "--dir", d, "hi"]):
+                r = run_cli(["opencode", "--port", "8800", "--no-map"] + args)
+                ok(r["code"] == 1 and "port 8855" in r["err"], "opencode --no-map: looks at the port in the chosen project's own settings (%d)" % len(args))
         cli.configured_port = keep_port
         states = iter([("down", None)])
         cli.probe_serve = lambda port: next(states, ("running", True))
@@ -514,7 +523,6 @@ try:
         ok(r["code"] == 1 and "did not start" in r["err"] and len(map_spawns) == ran + 1, "opencode --no-map: stops when another serve takes the port first")
     finally:
         cli.probe_serve, cli.configured_port = keep_probe, keep_port
-    import tempfile
     with tempfile.TemporaryDirectory() as d:
         back = os.getcwd()
         os.chdir(d)

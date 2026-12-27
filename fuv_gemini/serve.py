@@ -394,7 +394,7 @@ def _repo_map_for(messages, tools, header_folder=None, enabled=None, meta=None):
             meta["map_ask"] = True
         return ""
     if meta is not None:
-        meta["map_root"] = root
+        meta["map_root"], meta["map_basis"] = root, mapaccess.basis(root)      # before the map is built: stop() compares
     return askmap.build_root(root, askmap.query_of(messages))
 
 
@@ -420,7 +420,7 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gon
 
     def stop():
         """Asked right before every request, retries included."""
-        if rmap and meta.get("map_root") and not mapaccess.answer_for(meta["map_root"]):
+        if rmap and meta.get("map_root") and (not meta["map_basis"] or mapaccess.basis(meta["map_root"]) != meta["map_basis"]):
             raise MapOff()
         return gone()
     if gone():      # building the prompt may ask Gemini about a picture

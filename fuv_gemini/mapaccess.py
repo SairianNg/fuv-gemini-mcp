@@ -88,11 +88,21 @@ def answers():
 
 
 def never():
-    """Folders with "never", so that the map of a folder around them leaves them out."""
+    """Folders with "never", so that the map of a folder around them leaves them out. OSError like read(): then there must be no map."""
+    return {k for k, v in read().items() if not v["on"]}
+
+
+def basis(root):
+    """What a map of this folder rests on: the yes, the folder it was given for, and each "never" inside. None when it isn't allowed.
+    A map may be sent only while this is the same as before it was built."""
     try:
-        return {k for k, v in read().items() if not v["on"]}
+        saved = read()
     except OSError:
-        return set()
+        return None
+    key = os.path.normcase(str(root))
+    if not _current(root, saved.get(key)):
+        return None
+    return saved[key], {k for k, v in saved.items() if not v["on"] and k.startswith(key + os.sep)}
 
 
 def answer_for(root):
@@ -103,8 +113,9 @@ def answer_for(root):
         return None
 
 
-def save(root, answer, first=False):
-    """Remember an answer; None forgets it. `first`: only if there is no answer yet. Returns the answer that now counts.
+def save(root, answer, first=False, folder=None):
+    """Remember an answer; None forgets it. `first`: only if there is no answer yet. `folder`: the
+    _identity() the person was asked about, when that was earlier. Returns the answer that now counts.
     OSError when it could not be saved; the other answers are then left as they were."""
     os.makedirs(config.DATA_DIR, exist_ok=True)
     with stats._file_lock(_file()):     # other terminals too: a late write must not bring back an answer changed since
@@ -114,7 +125,7 @@ def save(root, answer, first=False):
             return there
         saved.pop(key, None)
         if answer is not None:
-            saved[key] = {"on": answer, "folder": _identity(root)}
+            saved[key] = {"on": answer, "folder": folder or _identity(root)}
         tmp = "%s.%d.tmp" % (_file(), os.getpid())
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -174,6 +185,7 @@ def offer(folder, hint=False):
         _say("The repo map is on for %s. To turn it off, run: fuv-gemini map --never" % root)
     if answer is not None:
         return
+    asked = _identity(root)
     _say(INTRO % root)
     print("Use the repo map in this project? [y = yes, n = never, Enter = not now] ", end="", file=sys.stderr, flush=True)
     try:
@@ -181,7 +193,9 @@ def offer(folder, hint=False):
     except EOFError:
         reply = ""
     said = True if reply in ("y", "yes") else False if reply in ("n", "no", "never") else None
-    if said is not None and save(root, said, first=True) != said:
+    if said is not None and _identity(root) != asked:
+        _say("The project folder changed while you read the question. Your answer was not saved. You will see the question again the next time.")
+    elif said is not None and save(root, said, first=True, folder=asked) != said:
         _say("You answered this question in a different terminal. That answer stays: the repo map is %s." % ("off" if said else "on"))
     elif said:
         _say("The repo map is on. It starts with your first message. To turn it off, run: fuv-gemini map --never")

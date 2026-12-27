@@ -15,6 +15,21 @@ def config_files():
     return [os.path.normpath(os.path.join(base, "opencode", n)) for n in ("opencode.json", "opencode.jsonc")]
 
 
+def settings_files(folder="."):
+    """Every settings file OpenCode 1.18 reads for a project folder, the one that wins first."""
+    dirs, d = [], os.path.abspath(folder)
+    while True:
+        dirs.append(d)
+        up = os.path.dirname(d)
+        if up == d or os.path.lexists(os.path.join(d, ".git")):
+            break
+        d = up
+    names = ("opencode.jsonc", "opencode.json")
+    own = os.environ.get("OPENCODE_CONFIG")
+    return ([os.path.join(d, ".opencode", n) for d in dirs for n in names] + [os.path.join(d, n) for d in dirs for n in names]
+            + ([own] if own else []) + config_files()[::-1])
+
+
 class _Parser:
     """Just enough JSONC (comments, trailing commas) to know where each number sits in the text."""
 
@@ -91,7 +106,7 @@ def _ours(provider, port):
 
 def configured_port(default=None, files=None):
     """Return the local port configured for fuv-gemini serve in OpenCode's config, or default."""
-    paths = list(files) if files is not None else ["opencode.json", "opencode.jsonc"] + config_files()
+    paths = list(files) if files is not None else settings_files()
     for path in paths:
         try:
             with open(path, encoding="utf-8") as f:

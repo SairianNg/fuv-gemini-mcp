@@ -323,7 +323,11 @@ def build(folder, texts=()):
 def build_root(root, texts=()):
     """build() for a folder from map_root(). It isn't looked up again: serve checked the person's answer for exactly this one,
     and _scan and _read_regular_bounded refuse it if it has become a link to somewhere else."""
-    files, cut = _scan(root, mapaccess.never())
+    try:
+        never = mapaccess.never()
+    except OSError:     # it can't tell what to leave out
+        return ""
+    files, cut = _scan(root, never)
     if not files or not (root / ".git").exists() and (cut or len(files) > config.MAP_LOOSE_FILES):
         return ""
     deadline = time.monotonic() + config.MAP_TIME_LIMIT     # for reading files, both ways together
