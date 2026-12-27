@@ -1,0 +1,98 @@
+"""Which folders the person has allowed the repo map to send code from. No answer, or an unreadable file, means no."""
+import json, os, sys, threading
+from . import config, repomap
+
+_LOCK = threading.Lock()
+
+
+def _file():
+    return os.path.join(config.DATA_DIR, "map-folders.json")
+
+
+def folders():
+    """{folder: True (allowed) or False (never ask)}"""
+    try:
+        with open(_file(), encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in saved.items() if isinstance(v, bool)} if isinstance(saved, dict) else {}
+
+
+def answer_for(root):
+    """True, False or None (not asked yet) for exactly this project folder: a yes doesn't cover folders above or below it."""
+    return folders().get(os.path.normcase(str(root)))
+
+
+def save(root, answer):
+    """Remember an answer; None forgets it."""
+    with _LOCK:
+        saved, key = folders(), os.path.normcase(str(root))
+        saved.pop(key, None)
+        if answer is not None:
+            saved[key] = answer
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+        tmp = "%s.%d.tmp" % (_file(), os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(saved, f, indent=1, ensure_ascii=False)
+        os.replace(tmp, _file())
+
+
+def at_terminal():
+    """A person is typing here, rather than a program (such as an agent's shell tool) running the command."""
+    return bool(sys.stdin and sys.stdin.isatty())
+
+
+INTRO = """
+REPO MAP
+
+Gemini cannot see your project. It must search for files and open them before it can answer.
+The repo map gives Gemini a start. At each step, your computer does this:
+  1. It compares your last messages with the code in this project.
+  2. It finds the functions that match best.
+  3. It sends Gemini a list of your files and the code of up to 4 of these functions.
+Gemini then searches less. In our tests, it used 12 to 42%% fewer steps.
+
+BEFORE YOU SAY YES
+  - The map sends code from this project to FUV's Gemini. OpenCode does not ask you each time.
+  - If the project is very small, the map sends all its text files.
+  - The map does not send secret files (.env, keys).
+  - Do not use the map in a folder of private documents.
+
+Project: %s
+"""
+
+
+def _say(text):
+    print(text, file=sys.stderr)       # stdout may be going to a file, as in `opencode run ... > out.txt`
+
+
+def offer(folder, hint=False):
+    """Before OpenCode starts: explain the map and ask, the first time in a project; later just say that it is on.
+    `hint`: also say how to allow it when nobody is there to answer."""
+    root = repomap.map_root(folder)
+    if root is None:
+        return
+    answer = answer_for(root)
+    if not at_terminal():
+        if hint and answer is None:
+            _say("The repo map is off for %s. To turn it on, open a terminal in that folder and run: fuv-gemini map --allow" % root)
+        return
+    if answer:
+        _say("The repo map is on for %s. To turn it off, run: fuv-gemini map --never" % root)
+    if answer is not None:
+        return
+    _say(INTRO % root)
+    print("Use the repo map in this project? [y = yes, n = never, Enter = not now] ", end="", file=sys.stderr, flush=True)
+    try:
+        reply = input().strip().lower()
+    except EOFError:
+        reply = ""
+    if reply in ("y", "yes"):
+        save(root, True)
+        _say("The repo map is on. It starts with your first message. To turn it off, run: fuv-gemini map --never")
+    elif reply in ("n", "no", "never"):
+        save(root, False)
+        _say("The repo map is off for this project. You will not see this question here again. To turn it on, run: fuv-gemini map --allow")
+    else:
+        _say("The repo map is off. You will see this question again the next time.")

@@ -3,7 +3,7 @@ import os, shutil, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from fuv_gemini import askmap, config, repomap, serve
+from fuv_gemini import askmap, config, mapaccess, repomap, serve
 
 fails = []
 
@@ -15,6 +15,7 @@ def ok(cond, msg):
 
 
 tmp = tempfile.mkdtemp(prefix="fuv-askmap-test-")
+mapaccess.answer_for = lambda root: True      # allowing a folder is tested in test_mapaccess.py
 try:
     repo = Path(tmp) / "demo"
     (repo / ".git").mkdir(parents=True)

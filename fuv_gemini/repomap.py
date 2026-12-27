@@ -1,4 +1,4 @@
-"""Shared parts of the opt-in repo map (issue #37): the on/off switch, which folder the chat is about, which folders are
+"""Shared parts of the repo map (issue #37): the on/off switch, which folder the chat is about, which folders are
 refused, and safe file reading. The map itself is built in askmap.py.
 """
 import os, re, stat, tempfile
@@ -32,10 +32,11 @@ _FILE_END = re.compile(r"\.[A-Za-z]\w{0,9}\.?$|/(?:Makefile|Dockerfile|Container
 
 
 def map_enabled(flag=None):
-    """Return True when opt-in repo mapping is enabled via flag or FUV_GEMINI_MAP."""
+    """False when the map is switched off everywhere (--no-map or FUV_GEMINI_MAP=0). Otherwise each folder still needs
+    the person's yes (mapaccess.py)."""
     if flag is not None:
         return bool(flag)
-    return os.environ.get("FUV_GEMINI_MAP", "").strip().lower() in ("1", "true", "yes", "on")
+    return os.environ.get("FUV_GEMINI_MAP", "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _clean_text(text):
@@ -77,6 +78,11 @@ def _safe_root(folder, require_git=True):
             return cur
         cur = cur.parent
     return None
+
+
+def map_root(folder):
+    """The project a folder belongs to: its git repository, or the folder itself. None when it must not be mapped."""
+    return _safe_root(folder) or _safe_root(folder, require_git=False)
 
 
 def _is_link_or_reparse(ent):

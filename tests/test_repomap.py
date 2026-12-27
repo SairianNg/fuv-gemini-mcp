@@ -136,7 +136,9 @@ try:
     old_env = os.environ.get("FUV_GEMINI_MAP")
     try:
         os.environ.pop("FUV_GEMINI_MAP", None)
-        ok(repomap.map_enabled() is False, "map_enabled defaults to False")
+        ok(repomap.map_enabled() is True, "the map is available by default (each folder still needs a yes)")
+        os.environ["FUV_GEMINI_MAP"] = "0"
+        ok(repomap.map_enabled() is False, "FUV_GEMINI_MAP=0 switches it off everywhere")
         os.environ["FUV_GEMINI_MAP"] = "1"
         ok(repomap.map_enabled() is True and repomap.map_enabled(False) is False, "map_enabled respects env and explicit flag")
     finally:

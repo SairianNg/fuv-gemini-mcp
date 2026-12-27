@@ -9,7 +9,8 @@ from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
 from .askmap import build as build_map
-from .repomap import map_enabled
+from .repomap import map_enabled, map_root
+from . import mapaccess
 from .serve import PORT, serve
 from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
@@ -225,17 +226,37 @@ def _with_no_proxy(env):
     return out
 
 
+def _map_access_cmd(flag, folder):
+    """fuv-gemini map --allow | --never | --forget | --list"""
+    if flag == "--list":
+        saved = mapaccess.folders()
+        print("\n".join("%s  %s" % ("on   " if v else "never", k) for k, v in sorted(saved.items())) or "You did not turn the repo map on or off for a folder yet.")
+        return
+    root = map_root(folder)
+    if root is None:
+        sys.exit("fuv-gemini map: you cannot use the repo map in %s. The folder does not exist, or it is your home folder, the temp folder or a whole drive." % folder)
+    if flag == "--allow" and not mapaccess.at_terminal():
+        sys.exit("fuv-gemini map: only a person can turn on the repo map. Run this command yourself in a terminal. On Windows, use PowerShell.")
+    try:
+        mapaccess.save(root, {"--allow": True, "--never": False, "--forget": None}[flag])
+    except OSError as e:
+        sys.exit("fuv-gemini map: your answer was not saved: %s" % e)
+    print({"--allow": "The repo map is on for %s. It sends code from this project to FUV's Gemini. OpenCode does not ask you each time.",
+           "--never": "The repo map is off for %s. You will not see the question here again.",
+           "--forget": "Your answer for %s is deleted. The repo map is off. You will see the question the next time you run fuv-gemini opencode."}[flag] % root)
+
+
 def _opencode_cmd(args):
     """Ensure fuv-gemini serve is running on PORT, run opencode, and stop serve on exit if we started it."""
-    port, use_map = None, False
-    usage = "usage: fuv-gemini opencode [--port %d] [--map] [--] [OPENCODE_ARGS...]" % PORT
+    port, use_map = None, None     # use_map: True --map, False --no-map, None neither
+    usage = "usage: fuv-gemini opencode [--port %d] [--no-map] [--] [OPENCODE_ARGS...]" % PORT
     args = list(args)
     while args:
         if args[0] == "--":
             args = args[1:]
             break
-        if args[0] == "--map":
-            use_map = True
+        if args[0] in ("--map", "--no-map"):
+            use_map = args[0] == "--map"
             args = args[1:]
         elif args[0] == "--port" or args[0].startswith("--port="):
             raw = args[0].split("=", 1)[1] if "=" in args[0] else (args[1] if len(args) >= 2 else "")
@@ -261,17 +282,27 @@ def _opencode_cmd(args):
         print("fuv-gemini opencode: port %d is answered by another program, not fuv-gemini serve. "
               "Stop it, or update baseURL in opencode.json to port %d and run: fuv-gemini opencode --port %d" % (port, port + 1, port + 1), file=sys.stderr)
         return 1
+    want_map = map_enabled(use_map)
+    folder = next((a for a in args if not a.startswith("-") and os.path.isdir(a)), ".")
+    codes = not args or args[0] == "run" or args[0] == folder or (args[0].startswith("-") and args[0] not in ("-h", "--help", "-v", "--version"))
+    if codes and want_map and (st == "down" or running_map):      # not for `opencode auth login` and the like
+        try:
+            mapaccess.offer(folder, hint=bool(use_map))
+        except KeyboardInterrupt:
+            return 130
+        except OSError as e:
+            print("fuv-gemini opencode: your answer was not saved, so the repo map is off: %s" % e, file=sys.stderr)
     if st == "running":
-        want_map = map_enabled(True if use_map else None)
-        if want_map and running_map is False:
-            print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d without --map; "
-                  "restart serve with --map (or FUV_GEMINI_MAP=1) to enable it." % port, file=sys.stderr)
-        elif want_map and running_map is None:
-            print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d "
-                  "(could not confirm whether --map is enabled)." % port, file=sys.stderr)
+        expects = want_map and (use_map or mapaccess.answer_for(map_root(folder)))
+        if expects and running_map is False:
+            print("fuv-gemini opencode: the repo map is off, because fuv-gemini serve already runs on port %d with the map off. "
+                  "To use the map, stop that serve and start it again without --no-map and FUV_GEMINI_MAP=0." % port, file=sys.stderr)
+        elif expects and running_map is None:
+            print("fuv-gemini opencode: an older fuv-gemini serve runs on port %d, so the repo map can be off. "
+                  "To use the map, stop that serve and run this command again." % port, file=sys.stderr)
         elif not want_map and running_map is True:
-            print("fuv-gemini opencode: note: reusing already-running fuv-gemini serve on port %d with --map enabled; "
-                  "restart serve without --map (and unset FUV_GEMINI_MAP) to disable it." % port, file=sys.stderr)
+            print("fuv-gemini opencode: --no-map has no effect, because fuv-gemini serve already runs on port %d with the repo map on. "
+                  "To turn the map off for this project, run: fuv-gemini map --never" % port, file=sys.stderr)
     proc, log_fh = None, None
     try:
         if st == "down":
@@ -285,7 +316,7 @@ def _opencode_cmd(args):
                 popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             else:
                 popen_kw["start_new_session"] = True
-            serve_cmd = [sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)] + (["--map"] if use_map else [])
+            serve_cmd = [sys.executable, "-m", "fuv_gemini", "serve", "--port", str(port)] + (["--map"] if want_map else ["--no-map"])
             proc = subprocess.Popen(serve_cmd, **popen_kw)
             deadline = _time.monotonic() + 10.0
             ready = False
@@ -451,12 +482,12 @@ def main():
     if cmd == "serve":
         args.pop(0)
         port, use_map = PORT, None
-        usage = "usage: fuv-gemini serve [--port %d] [--map]" % PORT
+        usage = "usage: fuv-gemini serve [--port %d] [--no-map]" % PORT
         try:
             while args:
                 f = args.pop(0)
-                if f == "--map":
-                    use_map = True
+                if f in ("--map", "--no-map"):
+                    use_map = f == "--map"
                 elif f == "--port" and args:
                     port = int(args.pop(0))
                 elif f.startswith("--port="):
@@ -475,14 +506,17 @@ def main():
     if cmd == "map":
         args.pop(0)
         folder = "."
-        usage = 'usage: fuv-gemini map [--dir DIR] ["what you would ask"]'
+        usage = 'usage: fuv-gemini map [--dir DIR] ["what you would ask" | --allow | --never | --forget | --list]'
         if args[:1] == ["--dir"] and len(args) > 1:
             folder, args = args[1], args[2:]
+        if len(args) == 1 and args[0] in ("--allow", "--never", "--forget", "--list"):
+            return _map_access_cmd(args[0], folder)
         if args[:1] and args[0].startswith("-"):
             sys.exit(_usage_hint(usage, raw_args))
         out = build_map(folder, [" ".join(args)])
         if not out:
-            sys.exit("fuv-gemini map: no map for %s (it needs at least one file that isn't secret; without git, at most 300 files; never your home folder or a whole drive)" % folder)
+            sys.exit("fuv-gemini map: there is no map for %s. The folder must have a file that is not secret. Without git, it can have a maximum of 300 files. "
+                     "Your home folder and a whole drive cannot have a map." % folder)
         print(out)
         return
     if cmd == "stats":

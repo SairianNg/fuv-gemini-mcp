@@ -64,7 +64,7 @@ REQUESTS_LOG_LOCK_WAIT = 2.0    # seconds a request may wait for another process
 DEFAULT_TURNS = 40        # turns per agent job (was 25/30; raised 14 Dec 2026, to be set from runs.jsonl)
 SECONDS_PER_TURN = 36     # time limit = turns x this (read jobs) or x 2 (write jobs): 40 turns -> 24 / 48 min
 EMAIL = _re.compile(r"[A-Za-z0-9_.+-]+(?:@|%40)[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")
-# opt-in repo map (askmap.py)
+# repo map (askmap.py), only in folders the person allowed (mapaccess.py)
 MAP_TREE_CHARS = 2500           # the file tree
 MAP_HITS = 14                   # best-matching functions listed
 MAP_CODE_TOP = 4                # functions shown in full

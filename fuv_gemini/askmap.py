@@ -309,7 +309,7 @@ def _whole(root, files):
 
 def build(folder, texts=()):
     """The <REPO_MAP> block for what the person typed (newest first), or "" when there is nothing to map."""
-    root = R._safe_root(folder) or R._safe_root(folder, require_git=False)
+    root = R.map_root(folder)
     if root is None:
         return ""
     files, cut = _scan(root)

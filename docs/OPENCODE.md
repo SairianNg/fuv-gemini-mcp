@@ -73,28 +73,47 @@ Windows and macOS can read text in pictures already. On Linux, install `tesserac
 pictures that aren't PNG. This has only been tested on Windows so far. Saved pictures are deleted the next time the
 server starts, once they're a day old.
 
-## Opt-in repo map
+## Repo map
 
-By default, `fuv-gemini serve` never reads your project files on its own. The opt-in repo map saves discovery turns (`glob` / `grep` / `read`): with each step it sends a short file tree, the functions that best match the words of your last messages, and the code of up to 4 of them. A new project that is still tiny (up to 8 text files, 16 KB together) is sent whole. The matching runs on your computer and costs no Gemini requests:
+Gemini cannot see your project. It must search for files and open them before it can answer. The repo map gives Gemini a start, so it searches less. In our tests, Neon used 12 to 42% fewer steps.
+
+**How it works.** At each step, your computer:
+
+1. compares your last 3 messages with the code in the project
+2. finds the functions that match best
+3. sends Gemini a list of your files, the names of up to 14 of these functions, and the code of up to 4
+
+For example, you ask "why does the login fail?". The map finds functions such as `login` or `check_password` and sends their code. Gemini can often answer without a search. The compare step runs on your computer and does not use Gemini requests. If the project is very small (up to 8 text files, 16 KB together), the map sends all the text files.
+
+The map helps most when Gemini must find its way, such as at the start of a new chat. It does not help much with follow-up messages.
+
+**Turn it on.** Run `fuv-gemini opencode` in your project. The first time, it asks if you want the map. Type `y` and press Enter. If you start OpenCode or `serve` a different way, the first answer in the chat tells you what to do.
+
+To change your answer, run one of these commands in the project folder:
+
+| Command | Result |
+| --- | --- |
+| `fuv-gemini map --allow` | The map is on for this project. |
+| `fuv-gemini map --never` | The map is off. You do not see the question again. |
+| `fuv-gemini map --forget` | Your answer is deleted. You see the question the next time. |
+| `fuv-gemini map --list` | You see all your answers. |
+
+To turn the map off for all projects, start with `--no-map` or set `FUV_GEMINI_MAP=0`.
+
+**What the map sends.** Run this command to see it. The command sends nothing:
 
 ```bash
-fuv-gemini opencode --map
-# or
-fuv-gemini serve --map
-# or set FUV_GEMINI_MAP=1
+fuv-gemini map [--dir DIR] "your question"
 ```
 
-With the map on, that code goes to Gemini without OpenCode asking you first. This includes a folder without git if it has at most 300 files, so don't start OpenCode with the map on in a folder of private documents. Secret files (`.env`, keys) are never included. `settings.json`, `fuv-settings.json` and `fuv-wif-login.json` are listed by name only. `serve` answers any program on this computer, and that program says which folder it is working in, so the same applies to every folder your account can read. Leave the map off for a project whose code Gemini shouldn't see unasked.
+- The map sends nothing until you say yes. OpenCode's permission settings do not control the map, because `serve` reads the files.
+- After you say yes, the map sends code to FUV's Gemini and does not ask again.
+- Your answer is for one project: the full git repository, or one folder without git. It is not for the folders around it.
+- The map does not send secret files (`.env`, keys). It shows only the names of `settings.json`, `fuv-settings.json` and `fuv-wif-login.json`.
+- A folder without git can have a maximum of 300 files. Do not use the map in a folder of private documents.
+- If your message names a path outside the project, the map sends nothing for that step. On Linux and macOS there is one exception: `/new-project/main` looks the same as a web address such as `/api/users`. If the path has no file ending and its top folder does not exist, the map still sends code from the current project.
 
-When your message names a path outside the project, that step gets no map. One case is missed: on Linux and macOS, a path like `/new-project/main` looks the same as a web address such as `/api/users`. If it has no file ending and its top folder doesn't exist yet, the map of the current project is still sent.
-
-To preview the exact `<REPO_MAP>` block that `serve` sends for a request, run:
-
-```bash
-fuv-gemini map [--dir DIR] "what you would ask"
-```
-
-`fuv-gemini stats` records whether each step had the repo map enabled so you can compare `steps/msg` with and without `--map`.
+`fuv-gemini stats` shows if a step used the map, so you can compare `steps/msg` with and without it.
 
 ## Long chats
 
