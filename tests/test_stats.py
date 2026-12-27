@@ -155,6 +155,42 @@ try:
     ok(s["requests"] == 1 and s["cancelled_steps"] == 1,
        "cancelled step: in-flight request still counted and step marked cancelled")
 
+    # 4b. Client leaves while the map is still being built: nothing goes to Gemini, even before the next keepalive
+    for streaming in (True, False):
+        reset_log()
+        started, release, real_map, keep = threading.Event(), threading.Event(), S._repo_map_for, S.KEEPALIVE
+        S._repo_map_for = lambda *a, **k: started.set() or release.wait(5) and "<REPO_MAP>private code</REPO_MAP>"
+        S.KEEPALIVE = 30
+        queue[:] = [_reply_chunk('{"final": "late"}')]
+        payload = json.dumps({"model": "neon", "messages": USER, "tools": TOOLS, "stream": streaming}).encode()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                raw_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+                raw_sock.sendall(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                                  "Content-Length: %d\r\n\r\n" % len(payload)).encode() + payload)
+                got = started.wait(3)
+                raw_sock.close()
+                time.sleep(0.1)
+                release.set()
+                deadline = time.time() + 3.0
+                while time.time() < deadline and not stats.summarize(stats.read_entries(log_path))["cancelled_steps"]:
+                    time.sleep(0.05)
+        finally:
+            S._repo_map_for, S.KEEPALIVE = real_map, keep
+        s = stats.summarize(stats.read_entries(log_path))
+        ok(got and s["requests"] == 0 and len(queue) == 1 and s["cancelled_steps"] == 1,
+           "left while the map was built (%s): no Gemini request, step marked cancelled" % ("stream" if streaming else "whole"))
+    queue[:] = []
+    asked, real_build = [], S.build_prompt
+    S.build_prompt = lambda *a, **k: asked.append(1) or real_build(*a, **k)
+    try:
+        S.answer({"model": "neon", "messages": USER, "tools": TOOLS}, gone=lambda: True)
+    except S.HungUp:
+        asked.append("hung up")
+    finally:
+        S.build_prompt = real_build
+    ok(asked == ["hung up"], "already gone: the prompt isn't built, so no picture is looked at either")
+
     # 5. Locally answered title and auto-Continue: 0 Gemini requests
     reset_log()
     title_msgs = [{"role": "system", "content": "You name conversations"},

@@ -98,6 +98,11 @@ try:
     ok(outside_says("create /new-project/main.py") and outside_says("Look in /new-project/main.py."), "a POSIX file path counts even if its folder doesn't exist yet")
     ok(outside_says("inspect /srv-x/other", on_disk=("/srv-x",)), "a POSIX folder path counts when its top folder exists")
     ok(not outside_says("add a route /api-v9/users/list"), "a web address is not an outside path")
+    ok(outside_says("create /new-project/Makefile") and outside_says("write /new-project/Dockerfile."), "well-known file names without an ending count")
+    ok(outside_says("look in ~/other/stuff") and outside_says("fix ~/other/a.py"), "a path from the home folder counts")
+    home_rel = os.path.relpath(repo, os.path.expanduser("~")).replace(os.sep, "/")
+    if not home_rel.startswith(".."):
+        ok(not outside_says("fix ~/%s/main.py" % home_rel), "unless it is inside the project")
 
     msgs_in = [
         {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % repo},

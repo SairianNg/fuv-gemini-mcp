@@ -3,7 +3,7 @@
 OpenCode sends the chat and its tool list here; we turn them into one prompt, and turn Gemini's JSON
 reply back into text or tool calls. OpenCode runs the tools itself, with its own permission prompts.
 Only this computer can connect, and web pages are refused: the server spends your FUV licence."""
-import json, re, sys, threading, time, uuid
+import json, re, selectors, socket, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import askmap, ocfg, pictures, repomap, stats, transport
 from .auth import prefetch_token
@@ -32,6 +32,10 @@ Below: <SYSTEM> is the agent's own instructions, then <TOOLS>, then the chat so 
 
 class BadRequest(Exception):
     pass
+
+
+class HungUp(Exception):
+    """OpenCode closed the request before anything was sent to Gemini."""
 
 
 def _text(content, attachments=True):
@@ -361,8 +365,8 @@ def _repo_map_for(messages, tools, header_folder=None, enabled=None):
     return askmap.build(ws_dir, askmap.query_of(messages))
 
 
-def answer(body, step=None, meta=None, header_folder=None, map_enabled=None):
-    """One chat request -> (message, calls, prompt length, reply length)."""
+def answer(body, step=None, meta=None, header_folder=None, map_enabled=None, gone=lambda: False):
+    """One chat request -> (message, calls, prompt length, reply length). Nothing is sent to Gemini once gone() is true."""
     messages = body["messages"]
     tools = {} if body.get("tool_choice") == "none" else {
         t["function"]["name"]: t["function"] for t in body.get("tools") or []
@@ -380,6 +384,8 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None):
     rmap = _repo_map_for(messages, tools, header_folder=header_folder, enabled=map_enabled)
     if meta is not None:
         meta["repo_map"] = bool(rmap)
+    if gone():      # building the prompt may ask Gemini about a picture
+        raise HungUp()
     zooms = ZOOM_ROUNDS if tools and ZOOM not in tools and pictures._look_enabled() and _has_picture(messages) else 0
     offered = dict(tools, **{ZOOM: ZOOM_TOOL}) if zooms else tools
     prompt, why, reason, tries = build_prompt(messages, offered, repo_map=rmap), "", None, 0
@@ -388,6 +394,8 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None):
         tries += 1
         ask = prompt + ("\n\nYour last reply could not be used: %s. Reply again." % why if why else "")
         with _SLOTS, transport.request_context(caller="serve", step=step, attempt=attempt, retry_reason=reason) as sent:
+            if gone():      # checked last: the map and the wait for a slot both take time
+                raise HungUp()
             text, state, memory = transport._assist_raw(ask, body["model"], cut=bool(tools))
         attempt = sent["attempt"]
         if memory:
@@ -400,6 +408,8 @@ def answer(body, step=None, meta=None, header_folder=None, map_enabled=None):
         try:
             msg, calls = read_reply(text, offered)
             looks = [a for n, a in calls if n == ZOOM] if zooms else []
+            if looks and gone():
+                raise HungUp()
             if looks:       # ours to run: take the looks, then ask again with them in the picture's note
                 try:
                     _zoom(looks)
@@ -528,10 +538,27 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+        left = threading.Event()
+
+        def gone():
+            """Has OpenCode hung up? Asks the socket, since the next "still here" line may be seconds away."""
+            if left.is_set():
+                return True
+            try:
+                with selectors.DefaultSelector() as sel:     # select() alone fails on Linux once many files are open
+                    sel.register(self.connection, selectors.EVENT_READ)
+                    return bool(sel.select(0)) and self.connection.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)) == b""
+            except BlockingIOError:
+                return False
+            except (OSError, ValueError):
+                return True
+
         def work():
             try:
                 box["ok"] = with_note(body, answer(body, step=step, meta=meta,
-                                                   header_folder=header_folder, map_enabled=map_enabled))
+                                                   header_folder=header_folder, map_enabled=map_enabled, gone=gone))
+            except HungUp:
+                box["gone"], box["err"] = True, "OpenCode hung up"
             except Exception as e:
                 box["err"] = " ".join(str(e).split()) or type(e).__name__
                 if "PROMPT_TOO_LARGE" in box["err"]:      # these words make OpenCode shorten the chat and go on
@@ -541,6 +568,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             (self._stream if body.get("stream") else self._whole)(body, th, box)
         except OSError:     # OpenCode hung up (Esc): nothing left to tell it
+            left.set()
             self.close_connection = True
             stats.log_step(body["model"], [], step=step, start=meta["start"],
                            outcome="cancelled", seconds=time.time() - t0, repo_map=meta["repo_map"])
@@ -559,6 +587,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _whole(self, body, th, box):
         th.join()
+        if "gone" in box:
+            raise ConnectionAbortedError
         if "err" in box:
             friendly = None if "code" in box else _friendly(box["err"])
             if friendly is None:
@@ -593,6 +623,8 @@ class Handler(BaseHTTPRequestHandler):
             th.join(KEEPALIVE)
             if th.is_alive():
                 send(": waiting for Gemini")
+        if "gone" in box:
+            raise ConnectionAbortedError
         if "err" in box:
             friendly = None if "code" in box else _friendly(box["err"])
             if friendly is None:

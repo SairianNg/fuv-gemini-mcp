@@ -15,9 +15,12 @@ _WEB = re.compile(_JS.pattern.replace("^()", r"^([ \t]{0,8})").replace("{2,4}", 
                   + r"|^([ \t]{0,6})(?:const|let|var)[ \t]+" + _NAME + r"(?=[ \t]*=[ \t]*(?:\[|\{|Object\.freeze))", re.M)      # JS inside a page is indented
 _WEB_EXT = {".html", ".htm", ".vue", ".svelte"}
 _JS_EXT = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"}
-_CODE = R._SOURCE_EXT | _JS_EXT
+_CODE = R._SOURCE_EXT | _JS_EXT | _WEB_EXT
 _SETTINGS = re.compile(r"(^|/)(fuv-)?settings\.json$|(^|/)fuv-wif-login\.json$", re.I)      # listed, never shown: often private
-_DOC_PY = re.compile(r'(?:[^\n]{0,300}?|[^(\n]{0,200}\([^"\']{0,1000}?\)[^:\n]{0,200}):[ \t]*\n[ \t]*[rRuU]?("""|\'\'\')(.{0,400}?)(?:\1|\Z)', re.S)
+_DOC_PY = re.compile(r'[ \t]*(?:#[^\n]*)?\n[ \t]*[rRuU]?("""|\'\'\')(.{0,400}?)(?:\1|\Z)', re.S)     # from after the header's colon
+_HEADER = re.compile(r"""#[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[()\[\]{}:\n]""")
+_WEB_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|</script"""
+                        r"""|(?:(?<=[=(,:!&|?;])|(?<=[=(,:!&|?;] )|(?<=return ))/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/|[()\[\]{};]""", re.S | re.I)
 _STOP = set("""a an the and or of to in on at by is are be was were it its this that these those which what where when how who why does do did
  with without from for as into out off up down one two all any some each every no not only also just than then so if else but can could should would must may
  file files function functions method methods class code line lines number name path answer use uses used using make makes add adds don't dont tests test
@@ -51,13 +54,16 @@ def _scan(root):
                 with os.scandir(d) as it:
                     for e in it:
                         seen += 1
-                        if seen > config.MAP_SCAN_MAX or time.monotonic() - t0 > config.MAP_TIME_LIMIT:
+                        if seen > config.MAP_SCAN_MAX or time.monotonic() - t0 > config.MAP_TIME_LIMIT * .8:     # the rest is for the loop below
                             full = True
                             break
                         ents.append(e)
             except OSError:
                 continue
             for e in sorted(ents, key=lambda e: e.name):
+                if time.monotonic() - t0 > config.MAP_TIME_LIMIT:
+                    full = True
+                    break
                 rel = pre + e.name
                 if config.DENY.search(rel) or R._is_link_or_reparse(e):
                     continue
@@ -120,6 +126,10 @@ def _is_test(rel):
     return bool(re.search(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_|_test\.|\.(test|spec)\.", rel))
 
 
+def _is_web(rel):
+    return os.path.splitext(rel)[1].lower() in _WEB_EXT
+
+
 def _tree(files, budget):
     """One line a folder: all its files while they fit, else a few and a count."""
     dirs = {}
@@ -179,18 +189,22 @@ def _terms(texts, known=None):
                 s = _stem(p)
                 if len(p) > 2 and p not in _STOP and len(s) > 2:
                     w[s] = max(w.get(s, 0), 1 / (i + 1))
-    return w
+    return dict(sorted(w.items(), key=lambda x: -x[1])[:config.MAP_TERMS]) if len(w) > config.MAP_TERMS else w
 
 
 def _rank(data, terms):
     """[(score, rel, def index)] best first. A word counts most in the name, then the doc/path, then the body; rare words count more."""
-    rows, df = [], dict.fromkeys(terms, 0)
+    rows, df, t0 = [], dict.fromkeys(terms, 0), time.monotonic()
     for rel, (_, _, n, text, low, defs) in data.items():
+        if time.monotonic() - t0 > config.MAP_TIME_LIMIT:     # rank what was compared so far; tests come last
+            break
         path = "/" + rel.lower()
         base = [_stem(p) for p in _parts(rel)]
         if not any(t in low or t in path for t in terms):
             continue
         for i, (ln, ind, name, start) in enumerate(defs):
+            if time.monotonic() - t0 > config.MAP_TIME_LIMIT:
+                break
             end = next((d[3] for d in defs[i + 1:i + 60] if d[1] <= ind), len(low)) if ind or i + 1 < len(defs) else len(low)
             is_big = end - start > 6000
             body = low[start:min(end, start + 6000)]
@@ -224,14 +238,51 @@ def _qual(defs, i):
 
 
 def _doc(text, start):
-    m = _DOC_PY.match(text, start)
-    return " ".join(m.group(2).split())[:90] if m else ""
+    """The first words of a Python docstring. Stays in this function's own header: a later one's is not ours."""
+    depth = 0
+    for t in _HEADER.finditer(text, start, start + 1500):
+        g = t.group()
+        if g in ("(", "[", "{"):
+            depth += 1
+        elif g in (")", "]", "}"):
+            depth -= 1
+        elif not depth and g == ":":
+            m = _DOC_PY.match(text, t.end())
+            return " ".join(m.group(2).split())[:90] if m else ""
+        elif not depth and g == "\n":
+            break
+    return ""
 
 
-def _span(c, i):
+def _web_end(text, start, a, b):
+    """Last line of the function or list that starts at `start` (line a) in a web page: other page text may follow it.
+    When unsure it goes on to line b, so code is never called complete when it isn't."""
+    depth, line, pos = 0, a, start
+    for t in _WEB_TOKEN.finditer(text, start):
+        line += text.count("\n", pos, t.start())
+        pos, g = t.start(), t.group()
+        if line > b:
+            break
+        if g.lower() == "</script":
+            alone = not text[text.rfind("\n", 0, pos) + 1:pos].strip()
+            return max(a, line - alone)
+        if g in ("(", "[", "{"):
+            depth += 1
+        elif g in (")", "]", "}"):
+            depth -= 1
+            if depth <= 0 and g != ")" and not re.match(r"\s*(?:[.{:?|&=)(\[]|=>)", text[t.end():t.end() + 200]):
+                return line
+        elif g == ";" and depth <= 0:
+            return line
+    return b
+
+
+def _span(c, i, web=False):
     lines, defs = c[3].split("\n"), c[5]
     a, ind = defs[i][0], defs[i][1]
     b = next((d[0] - 1 for d in defs[i + 1:] if d[1] <= ind), len(lines))
+    if web:
+        b = _web_end(c[3], defs[i][3], a, b)
     while a > 1 and re.match(r"\s*(@|//|/?\*|#)", lines[a - 2]):
         a -= 1
     while b > a and (not lines[b - 1].strip() or re.match(r"\s*@", lines[b - 1])):
@@ -275,11 +326,11 @@ def build(folder, texts=()):
     if rows:
         out.append("Best matches for the words of the request (a local text search; may miss some):")
         for s, rel, i in rows:
-            c = data[rel]; a, b, _ = _span(c, i); d = _doc(c[3], c[5][i][3])
+            c = data[rel]; a, b, _ = _span(c, i, _is_web(rel)); d = _doc(c[3], c[5][i][3])
             out.append(_red(R._CTRL_OR_TAG.sub("", "%s:%d-%d %s%s" % (rel, c[5][i][0], b, _qual(c[5], i), "  " + d if d else ""))))
         used, shown, L = 0, {}, []
         for s, rel, i in rows[:config.MAP_CODE_TOP + 4]:
-            a, b, lines = _span(data[rel], i)
+            a, b, lines = _span(data[rel], i, _is_web(rel))
             if len(L) >= config.MAP_CODE_TOP or any(a <= y and x <= b for x, y in shown.get(rel, ())):
                 continue
             e = min(b, a + config.MAP_CODE_LINES - 1)

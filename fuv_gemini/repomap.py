@@ -26,8 +26,9 @@ _ENV_GIT = re.compile(r"^\s*Is directory a git repo:\s*(yes|true)\s*$", re.M | r
 _CWD_CHANGE = re.compile(r"^The working directory has been changed to ([^\n]+?)\.(?:\n<system-update>|\s*$)")
 _AUTO_USER_PREFIX = ("<background-result", "<system-update>", "<conversation-checkpoint>", "The working directory has been changed to ")
 _ABS_WIN = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z]:[/\\][^\s\"'`<>|),;]+)")
-_ABS_POSIX = re.compile(r"(?<![A-Za-z0-9_.:/])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)")
-_FILE_END = re.compile(r"\.[A-Za-z]\w{0,9}\.?$")
+_HOME_PATH = re.compile(r"(?<![A-Za-z0-9_.:/~])(~[/\\][^\s\"'`<>|),;]+)")
+_ABS_POSIX = re.compile(r"(?<![A-Za-z0-9_.:/~])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)")
+_FILE_END = re.compile(r"\.[A-Za-z]\w{0,9}\.?$|/(?:Makefile|Dockerfile|Containerfile|Jenkinsfile|Vagrantfile|Procfile|Gemfile|Rakefile|Brewfile|LICENSE|README)\.?$")
 
 
 def map_enabled(flag=None):
@@ -179,14 +180,15 @@ def targets_external_path(messages, workspace_dir):
         break
     if not latest:
         return False
-    # /api/users is a web address, unless it ends in a file name or the disk has an /api folder
-    found = _ABS_WIN.findall(latest) + [p for p in _ABS_POSIX.findall(latest)
+    # /api/users is a web address, unless it ends in a file name or the disk has an /api folder.
+    # So /new-project/main, with no ending and no such folder yet, is taken for one too (docs/OPENCODE.md says so).
+    found = _ABS_WIN.findall(latest) + _HOME_PATH.findall(latest) + [p for p in _ABS_POSIX.findall(latest)
                                         if _FILE_END.search(p) or os.path.isdir("/" + p.split("/")[1])]
     for raw in found:
         cleaned = raw.rstrip(".,:;!?)")
         try:
-            cand = Path(cleaned).resolve()
-        except OSError:
+            cand = Path(cleaned).expanduser().resolve()
+        except (OSError, RuntimeError):
             continue
         if cand != root and root not in cand.parents:
             return True

@@ -72,6 +72,22 @@ try:
     (plain / "index.html").write_text(page + "<!-- filler -->\n" * 1500, encoding="utf-8")
     grown = askmap.build(str(plain), ["draw the pelican"])
     ok("index.html:3-" in grown and "4:       ctx.fill();" in grown and len(grown) < 12000, "in a big page, a function inside <script> is found")
+    ok("index.html:3-5 drawPelican" in grown and "6: </script>" not in grown, "and shown only to its own end")
+    (plain / "index.html").rename(plain / "index.htm")
+    ok("index.htm:3-5 drawPelican" in askmap.build(str(plain), ["draw the pelican"]), "the same in a .htm page")
+    (plain / "index.htm").rename(plain / "index.html")
+
+    def web_span(body):
+        t = "<script>\n" + body + "\n</script>\n<p>more</p>\n"
+        return askmap._span((0, 0, 0, t, t.lower(), askmap._defs(t, ".html")), 0, True)[:2]
+    ok(web_span("function f(a) {\n  if (a) {\n    b();\n  } else {\n    c();\n  }\n}\nf(1);") == (2, 8), "a function with inner blocks ends at its own bracket")
+    ok(web_span("function f({\n  a,\n}) {\n  b();\n}\nf(1);") == (2, 6), "parameters over several lines don't end it early")
+    ok(web_span("function f(a) { return a; }\nf(1);") == (2, 2), "a one-line function is one line")
+    for want, body in ((5, "function f(a={})\n{\n  x();\n}\nf();"), (6, "function f(\na\n) { // c\nx();\n}\nf();"), (5, "const f = (\na\n)=>\nx();\nf();"),
+                       (6, "function f() {\n  t = `\n}\n`;\n}\nf();"), (4, "function f(a) {\n  return a.replace(/[}\"]/g, '}');\n}\nf();"),
+                       (4, "const f = [\n  1, 2\n].map(x => x + 1);\nf();")):
+        ok(web_span(body) == (2, want), "a web function ends where its code does: %r" % body[:32])
+    ok(web_span("function f(a) {\n  b();") == (2, 3), "a function that is never closed stops at </script>")
     home, saved = Path(tmp) / "home", {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
     (home / ".git").mkdir(parents=True)
     (home / "private.py").write_text("def private(): pass\n", encoding="utf-8")
@@ -121,6 +137,36 @@ try:
     ok(time.monotonic() - t0 < .5, "a malformed function header is given up on quickly")
     ok(askmap._doc('def f(\n    a: int = 1,\n    b=(2, 3),\n) -> dict:\n    """Two words."""\n', 0) == "Two words.", "a header over several lines keeps its description")
     ok(askmap._doc('def f(a="x", b=\'y\'):\n    """Two words."""\n', 0) == "Two words.", "so does one with quoted defaults")
+    two = 'def first(%s):\n    return 1\n\ndef second():\n    """Second description."""\n    return 2\n'
+    ok(not any(askmap._doc(two % a, 0) for a in ("", "a, b=(1, 2)", "a='('", "\n    a,  # it's (\n    b\n")), "a function without a description doesn't get the next one's")
+    ok(askmap._doc(two % "", (two % "").index("def second")) == "Second description.", "the next one keeps it")
+    ok(askmap._doc('def f():  # note: x\n    """Doc."""\n', 0) == "Doc." == askmap._doc('def f(a) -> (\n  T\n):\n    """Doc."""\n', 0), "a comment or a long return type doesn't lose it")
+    ok(askmap._doc('def f(): return {"k":\n    """v"""}\n', 0) == "", "text in a one-line function's value isn't a description")
+    ok(askmap._doc('class A:\n    """An A."""\n    def f(self): pass\n', 0) == "An A.", "a class without parentheses keeps its description")
+
+    # Matching has its own time limit, and long pastes only count their heaviest words
+    data = {"big%d.py" % k: (0, 0, 0, t, t, askmap._defs(t, ".py")) for k in range(3)
+            for t in ["".join("def fn_%d_%d(a):\n    pass\n" % (k, i) for i in range(8000))]}
+    terms = askmap._terms([" ".join("wordy%s%s" % (chr(97 + i // 26), chr(97 + i % 26)) for i in range(400)) + " fn"])
+    old_limit = config.MAP_TIME_LIMIT
+    try:
+        config.MAP_TIME_LIMIT = .05
+        t0 = time.monotonic()
+        ranked = askmap._rank(data, dict(terms, fn=1))
+        ok(time.monotonic() - t0 < 1 and 0 < len(ranked) < 24000, "matching stops at its time limit and keeps what it found")
+    finally:
+        config.MAP_TIME_LIMIT = old_limit
+    seen, real_parts = [], askmap._parts
+    try:
+        config.MAP_TIME_LIMIT = -1
+        askmap._parts = lambda n: seen.append(n) or real_parts(n)
+        askmap._rank(data, terms)
+        ok(not seen, "files without functions don't escape the limit either")
+    finally:
+        config.MAP_TIME_LIMIT, askmap._parts = old_limit, real_parts
+    ok(len(terms) == config.MAP_TERMS, "only so many words are compared")
+    long_paste = " ".join("filler%s%s" % (chr(97 + i // 26), chr(97 + i % 26)) for i in range(300))
+    ok(askmap._stem("retries") in askmap._terms(["fix the retries", long_paste]), "the newest message's words are kept")
 
     wide, old_max = Path(tmp) / "wide", config.MAP_SCAN_MAX
     wide.mkdir()
@@ -130,8 +176,32 @@ try:
         config.MAP_SCAN_MAX = 20
         files, cut = askmap._scan(wide.resolve())
         ok(cut and len(files) == 20, "one huge folder stops at the scan limit")
+        real_scandir, taken = os.scandir, []
+
+        class Counted:
+            def __init__(self, d): self.it = real_scandir(d)
+            def __enter__(self): return self
+            def __exit__(self, *a): self.it.close()
+            def __iter__(self): return self
+            def __next__(self):
+                taken.append(1)
+                return next(self.it)
+        os.scandir = Counted
+        try:
+            askmap._scan(wide.resolve())
+        finally:
+            os.scandir = real_scandir
+        ok(len(taken) == 21, "and doesn't list the rest of it first")
     finally:
         config.MAP_SCAN_MAX = old_max
+    real_link, old_limit = repomap._is_link_or_reparse, config.MAP_TIME_LIMIT
+    try:
+        config.MAP_TIME_LIMIT = .2
+        repomap._is_link_or_reparse = lambda e: time.sleep(.02) or real_link(e)
+        files, cut = askmap._scan(wide.resolve())
+        ok(cut and 0 < len(files) < 50, "a slow disk stops the scan while files are being checked too")
+    finally:
+        repomap._is_link_or_reparse, config.MAP_TIME_LIMIT = real_link, old_limit
     for i in range(config.MAP_LOOSE_FILES):
         (plain / ("%03d.txt" % i)).write_text("x", encoding="utf-8")
     ok(askmap.build(str(plain), ["draw the pelican"]) == "", "a big folder without git gets no map")

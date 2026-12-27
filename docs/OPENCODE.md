@@ -86,6 +86,8 @@ fuv-gemini serve --map
 
 With the map on, that code goes to Gemini without OpenCode asking you first. This includes a folder without git if it has at most 300 files, so don't start OpenCode with the map on in a folder of private documents. Secret files (`.env`, keys) are never included. `settings.json`, `fuv-settings.json` and `fuv-wif-login.json` are listed by name only. `serve` answers any program on this computer, and that program says which folder it is working in, so the same applies to every folder your account can read. Leave the map off for a project whose code Gemini shouldn't see unasked.
 
+When your message names a path outside the project, that step gets no map. One case is missed: on Linux and macOS, a path like `/new-project/main` looks the same as a web address such as `/api/users`. If it has no file ending and its top folder doesn't exist yet, the map of the current project is still sent.
+
 To preview the exact `<REPO_MAP>` block that `serve` sends for a request, run:
 
 ```bash
