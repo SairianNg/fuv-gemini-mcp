@@ -72,6 +72,24 @@ p5 = write("bad-opts.json", json.dumps({"provider": {"fuv": {"options": "not-an-
 ok(ocfg.configured_port(9999, [p5]) == 9999, "configured_port skips provider with non-object options")
 p6 = write("unicode-url.json", '{"provider": {"fuv": {"options": {"baseURL": "http://localhost\\u003a8080/v1"}}}}')
 ok(ocfg.configured_port(9999, [p6]) == 8080, "configured_port decodes JSON unicode escapes in baseURL")
+def _cfg_at(port, *path):
+    f = os.path.join(tmp, "s", *path)
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, "w", encoding="utf-8") as h:
+        h.write('{"provider": {"fuv": {"options": {"baseURL": "http://127.0.0.1:%d/v1"}}}}' % port)
+os.makedirs(os.path.join(tmp, "s", "g", ".git"))
+_cfg_at(8101, "opencode.json")
+_kid = os.path.join(tmp, "s", "g", "kid")
+os.makedirs(_kid)
+_env = os.environ.pop("OPENCODE_CONFIG", None)
+_port = lambda: ocfg.configured_port(None, [f for f in ocfg.settings_files(_kid) if f.startswith(tmp)])
+_ports = [_port()]
+for _p, _where in ((8102, ("g", "opencode.json")), (8103, ("g", "opencode.jsonc")), (8104, ("g", "kid", "opencode.json")), (8105, ("g", ".opencode", "opencode.json"))):
+    _cfg_at(_p, *_where)
+    _ports.append(_port())
+if _env is not None:
+    os.environ["OPENCODE_CONFIG"] = _env
+ok(_ports == [None, 8102, 8103, 8104, 8105], "settings_files: the same order as OpenCode, and nothing above the git project: %s" % _ports)
 ok(ocfg.configured_port(8799, [os.path.join(tmp, "missing.json")]) == 8799, "configured_port falls back to default when missing")
 os.environ["XDG_CONFIG_HOME"] = tmp
 ok(ocfg.config_files()[0] == os.path.join(tmp, "opencode", "opencode.json"), "follows XDG_CONFIG_HOME like OpenCode")

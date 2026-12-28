@@ -450,6 +450,27 @@ try:
             os.environ.pop("FUV_GEMINI_LOOK", None)
         else:
             os.environ["FUV_GEMINI_LOOK"] = orig_env_look
+
+    # OpenCode hangs up while a picture waits for its turn: nothing is sent for it, and it doesn't count as a failed look
+    keep = P._dir, V.shrink, V.prompt, V.close_up, T._open, T.URL, T._auth.token, P.zoom_args, os.environ.get("FUV_GEMINI_LOOK"), _cfg.REQUESTS_LOG
+    asked = []
+    try:
+        _cfg.REQUESTS_LOG = os.path.join(tmp, "requests.jsonl")
+        os.environ["FUV_GEMINI_LOOK"] = "1"
+        P._dir, V.shrink, V.prompt, V.close_up = lambda: tmp, lambda p: (b"", 1, 1), lambda *a: "p", lambda *a: "p"
+        T._open, T.URL, T._auth.token = lambda *a, **k: asked.append(1) or 1 / 0, "https://example.invalid", lambda *a, **k: "t"
+        P.zoom_args = lambda key, area: ("x.png", [0, 0, 10, 10])
+        with contextlib.redirect_stdout(io.StringIO()):
+            look, zoomed = P._get_look("gonekey", "x.png", lambda: True), P.zoom("gonekey", [0, 0, 10, 10], gone=lambda: True)
+        ok(look is None and zoomed is False and not asked, "hung up: no look or zoom is sent")
+        ok(not P._cached_look("gonekey")[0] and not any(v[1] == "gonekey" for v in P._ZOOM_FAIL.values()), "hung up: neither counts as failed")
+        with contextlib.redirect_stdout(io.StringIO()):
+            P._get_look("gonekey", "x.png", lambda: False)
+        ok(len(asked) == 1, "still there: the look is sent")
+    finally:
+        P._dir, V.shrink, V.prompt, V.close_up, T._open, T.URL, T._auth.token, P.zoom_args = keep[:8]
+        _cfg.REQUESTS_LOG = keep[9]
+        os.environ.pop("FUV_GEMINI_LOOK", None) if keep[8] is None else os.environ.__setitem__("FUV_GEMINI_LOOK", keep[8])
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

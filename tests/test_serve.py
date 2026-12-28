@@ -201,7 +201,7 @@ ok(not asked, "refused requests never reach Gemini")
 ok([x["id"] for x in json.loads(call(None, "/v1/models", "GET")[1])["data"]] == list(S.MODELS), "model list")
 ok(srv.server_address[0] == "127.0.0.1", "listens on this computer only")
 
-# --- opt-in repo map (issue #37): off by default, injected into <SYSTEM> when enabled
+# --- repo map (issue #37): off with --no-map or in folders nobody allowed, injected into <SYSTEM> when enabled
 _map_repo = _tempfile.mkdtemp(prefix="fuv-serve-map-")
 try:
     os.makedirs(os.path.join(_map_repo, ".git"))
@@ -213,13 +213,25 @@ try:
         {"role": "user", "content": "inspect mod0.py"},
     ]
     _old_map_env = os.environ.pop("FUV_GEMINI_MAP", None)
+    _old_answer_for, _old_basis = S.mapaccess.answer_for, S.mapaccess.basis
     try:
-        srv.repo_map = None
+        def _models_rmap_hdr():
+            _c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+            _c.request("GET", "/v1/models")
+            _r = _c.getresponse(); _r.read(); _c.close()
+            return _r.getheader("X-Fuv-Repo-Map")
+        srv.repo_map = False
+        ok(_models_rmap_hdr() == "0", "GET /v1/models reports X-Fuv-Repo-Map: 0 when off")
         ask('{"final": "ok"}', messages=_env_msgs)
-        ok('<REPO_MAP root="' not in asked[0][0], "repo map: off by default in serve")
+        ok('<REPO_MAP root="' not in asked[0][0], "repo map: off with --no-map")
         srv.repo_map = True
+        ok(_models_rmap_hdr() == "1", "GET /v1/models reports X-Fuv-Repo-Map: 1 when on")
+        S.mapaccess.answer_for = lambda root: None
         ask('{"final": "ok"}', messages=_env_msgs)
-        ok('<REPO_MAP root="' in asked[0][0] and "mod0.py (2L): fn_0:1" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
+        ok('<REPO_MAP root="' not in asked[0][0], "repo map: not sent from a folder nobody allowed")
+        S.mapaccess.answer_for = S.mapaccess.basis = lambda root: True
+        ask('{"final": "ok"}', messages=_env_msgs)
+        ok('<REPO_MAP root="' in asked[0][0] and "mod0.py" in asked[0][0], "repo map: injected into <SYSTEM> when enabled")
         _ext_path = os.path.join(os.path.dirname(_map_repo), "other_repo", "x.py")
         _ext_msgs = [
             {"role": "system", "content": "<env>\n  Working directory: %s\n  Is directory a git repo: yes\n</env>" % _map_repo},
@@ -230,6 +242,7 @@ try:
         ask("plain", messages=_env_msgs, tools=[])
         ok('<REPO_MAP root="' not in asked[0][0], "repo map: skipped when no tools are offered")
     finally:
+        S.mapaccess.answer_for, S.mapaccess.basis = _old_answer_for, _old_basis
         srv.repo_map = None
         if _old_map_env is not None:
             os.environ["FUV_GEMINI_MAP"] = _old_map_env

@@ -147,7 +147,7 @@ def _cached_look(key):
     return False, None
 
 
-def _get_look(key, path):
+def _get_look(key, path, gone=None):
     if not _look_enabled():
         return None
     hit, val = _cached_look(key)
@@ -171,18 +171,22 @@ def _get_look(key, path):
         t0 = time.monotonic()
         val, reason = None, None
         with _LOOK_SLOTS:
+            if gone and gone():     # waiting for a turn can take minutes
+                return None
             shrunk = vision.shrink(path)
             if shrunk is None:
                 reason = "could not shrink"
             else:
                 rgb, w, h = shrunk
                 try:
-                    with transport.request_context(caller="picture_look"):
+                    with transport.request_context(caller="picture_look", gone=gone):
                         ans = transport.look(vision.prompt(rgb, w, h))
                     if ans and ans.strip():
                         val = ans.strip()
                     else:
                         reason = "no answer"
+                except transport.HungUp:      # not a failure: the next chat with this picture can ask
+                    return None
                 except Exception as e:
                     reason = " ".join(str(e).split())[:80] or type(e).__name__
         dt = time.monotonic() - t0
@@ -233,7 +237,7 @@ def zoom_args(key, area):
     return path, a
 
 
-def zoom(key, area, question=""):
+def zoom(key, area, question="", gone=None):
     """A sharp look at one part of a saved picture; area is [left, top, right, bottom] in percent. The answer is
     saved, and describe() shows it with the picture from then on. False when the note already has this look (or
     that it failed just now). ValueError says what to fix in the request."""
@@ -253,13 +257,17 @@ def zoom(key, area, question=""):
             raise ValueError("this picture already has %d closer looks, the most allowed; answer from those" % MAX_ZOOMS)
         t0, text, reason = time.monotonic(), None, "no answer"
         with _LOOK_SLOTS:
+            if gone and gone():
+                return False
             try:
                 ask = vision.close_up(path, [v / 100 for v in a], question)
                 if ask is None:
                     reason = "this computer could not open the picture"
                 else:
-                    with transport.request_context(caller="picture_zoom"):
+                    with transport.request_context(caller="picture_zoom", gone=gone):
                         text = (transport.look(ask, timeout=ZOOM_TIMEOUT) or "").strip()
+            except transport.HungUp:
+                return False
             except Exception as e:
                 reason = " ".join(str(e).split())[:80] or type(e).__name__
         if text:
@@ -273,7 +281,7 @@ def zoom(key, area, question=""):
     return True
 
 
-def describe(url, name=""):
+def describe(url, name="", gone=None):
     """A data: URL -> the words that stand in for it in the prompt."""
     m = re.match(r"data:([\w.+/-]+);base64,(.*)", url or "", re.S)
     if not m:
@@ -291,7 +299,7 @@ def describe(url, name=""):
         if _look_enabled():
             box = {}
             def _run_look():
-                box["look"] = _get_look(key, path)
+                box["look"] = _get_look(key, path, gone)
             th = threading.Thread(target=_run_look, daemon=True)
             th.start()
             text = _get_ocr(key, path)
