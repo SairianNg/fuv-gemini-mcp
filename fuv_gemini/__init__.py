@@ -26,6 +26,7 @@ Map:       fuv-gemini map [--dir DIR] ["what you would ask"]   show what the rep
            fuv-gemini map [--dir DIR] --allow|--never|--forget   turn the map on, turn it off, or delete your answer (--list: all folders)
 Stats:     fuv-gemini stats [--days 7]       daily and weekly Gemini request and retry counts
 Setup:     fuv-gemini setup [PATH]           save FUV ids from fuv-settings.json
+           fuv-gemini setup --share          make fuv-settings.json again, for another FUV student
 Login:     fuv-gemini login [--remote]       sign in in the browser (or --remote/--ssh to paste a code)
 Doctor:    fuv-gemini doctor [--port 8799]   check settings, sign-in, Google, serve and editor configs
 Help:      fuv-gemini help                   show this usage summary

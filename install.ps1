@@ -2,8 +2,19 @@
 # Usage: install.ps1 [path\to\fuv-settings.json]
 param([string]$SettingsFile = "fuv-settings.json")
 $ErrorActionPreference = "Stop"
+$NeedFile = @'
+You need a private file, fuv-settings.json. It tells Google where FUV signs in (the workforce pool and provider)
+and which Gemini to use. The Gemini Enterprise link cannot replace it. Ask an FUV student who already uses
+fuv-gemini to run "fuv-gemini setup --share" and send you the file.
+'@
+if ($SettingsFile -match '^https?://') {
+    Write-Host "This is a link, not a file: $SettingsFile"
+    Write-Host $NeedFile
+    exit 1
+}
 if ($PSBoundParameters.ContainsKey("SettingsFile") -and -not (Test-Path $SettingsFile)) {
-    Write-Host "No such file: $SettingsFile (the path to your fuv-settings.json)"
+    Write-Host "No such file: $SettingsFile"
+    Write-Host $NeedFile
     exit 1
 }
 if (Test-Path $SettingsFile) { $SettingsFile = (Resolve-Path $SettingsFile).Path }   # before moving to the repo folder
@@ -52,16 +63,6 @@ Copy-Item -Force "check-page.js" (Join-Path $DataDir "check-page.js")
 
 Write-Host "installed: $Launcher"
 
-# FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
-if (Test-Path $SettingsFile) {
-    & $Launcher setup $SettingsFile
-    if ($LASTEXITCODE -ne 0) { exit 1 }
-} elseif (Test-Path (Join-Path $DataDir "settings.json")) {
-    Write-Host "FUV settings: already saved"
-} else {
-    Write-Host "FUV settings: none yet. Get fuv-settings.json from whoever shared fuv-gemini, then: install.ps1 path\to\fuv-settings.json"
-}
-
 # Page checks (optional): Node 18+ and Playwright's Chromium.
 if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS -ne "1")) {
     Push-Location $DataDir
@@ -91,6 +92,21 @@ if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS
     }
 } else {
     Write-Host "page checks: off (no node found; install Node 18+ and rerun to turn them on)"
+}
+
+# FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
+$Saved = Join-Path $DataDir "settings.json"
+if (Test-Path $SettingsFile) {
+    & $Launcher setup $SettingsFile
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+} elseif ((Test-Path $Saved) -and (Select-String -Quiet -SimpleMatch '"project"' $Saved) -and
+          (Test-Path (Join-Path $GcloudDir "fuv-wif-login.json"))) {
+    Write-Host "FUV settings: already saved"
+} else {
+    Write-Host "`nNOT READY: the program is installed, but it cannot sign in or reach Gemini yet."
+    Write-Host $NeedFile
+    Write-Host "Then run: powershell -ExecutionPolicy Bypass -File install.ps1 path\to\fuv-settings.json"
+    exit 1
 }
 
 $pathEntries = ($env:PATH -split ';') | ForEach-Object { $_.TrimEnd('\') }

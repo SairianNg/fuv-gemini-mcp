@@ -32,8 +32,10 @@ LOGIN_BROWSER = os.environ.get("FUV_GEMINI_BROWSER") or _settings().get("browser
 URL = (("https://discoveryengine.googleapis.com/v1alpha/projects/%s/locations/global/"
         "collections/default_collection/engines/%s/assistants/default_assistant:streamAssist"
         % (PROJECT, ENGINE)) if PROJECT and ENGINE else None)
-NO_SETTINGS = ("No FUV settings yet. Get fuv-settings.json from the person who shared fuv-gemini with you "
-               "(it is never in the repo), then run: fuv-gemini setup fuv-settings.json")
+NO_SETTINGS = ("No FUV settings yet. You need a private file, fuv-settings.json. It tells Google where FUV signs in (the "
+               "workforce pool and provider) and which Gemini to use. The Gemini Enterprise link cannot replace it. "
+               "Ask an FUV student who already uses fuv-gemini to run `fuv-gemini setup --share` and send you the file. "
+               "Then run: fuv-gemini setup path/to/fuv-settings.json")
 
 
 # Gemini 4: carbon = flagship, neon = middle, hydrogen = fast everyday, argon = efficient reasoning.

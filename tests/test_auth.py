@@ -254,9 +254,11 @@ try:
     auth.phone_login = lambda: calls.append("phone") or True
     auth.auto_login = lambda why, force=False: calls.append("browser") or True
     auth._print_token = lambda: "tok"
+    real_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, __file__   # any file that exists
     with contextlib.redirect_stdout(io.StringIO()):
         ok(cli.login(phone=True) == 0 and cli.login() == 0 and calls == ["phone", "browser"], "login --phone uses the phone sign-in, plain login the browser")
     auth.phone_login, auth.auto_login, auth._print_token = real_pl, real_al, real_pt
+    auth.LOGIN_CONFIG = real_cfg
 finally:
     auth.subprocess.Popen, sys.stdin, auth.subprocess.run = real_popen, real_stdin, real_run
 

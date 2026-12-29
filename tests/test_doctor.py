@@ -32,6 +32,7 @@ def _forbid(*a, **kw):
 
 def run_doctor(**overrides):
     saved = {
+        "login_config": auth.LOGIN_CONFIG,
         "url": config.URL,
         "project": config.PROJECT,
         "which": D.shutil.which,
@@ -46,6 +47,7 @@ def run_doctor(**overrides):
     try:
         config.URL = overrides.get("url", "https://example.invalid/v1/assistants/default:streamAssist")
         config.PROJECT = "test-project"
+        auth.LOGIN_CONFIG = overrides.get("login_config", __file__)   # any file that exists
         D.shutil.which = overrides.get("which", lambda x: "/usr/bin/gcloud")
         auth._print_token = overrides.get("print_token", lambda: "secret-token-value")
         auth.login_warning = overrides.get("login_warning", lambda: None)
@@ -61,6 +63,7 @@ def run_doctor(**overrides):
     finally:
         config.URL = saved["url"]
         config.PROJECT = saved["project"]
+        auth.LOGIN_CONFIG = saved["login_config"]
         D.shutil.which = saved["which"]
         auth._print_token = saved["print_token"]
         auth.login_warning = saved["login_warning"]
@@ -120,6 +123,7 @@ saved_pt = auth._print_token
 saved_argv = sys.argv[:]
 saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")
 saved_doc = cli.doctor
+saved_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, __file__   # any file that exists
 try:
     calls = []
     os.environ["FUV_GEMINI_AUTO_LOGIN"] = "0"
@@ -171,10 +175,63 @@ finally:
     auth._print_token = saved_pt
     sys.argv = saved_argv
     cli.doctor = saved_doc
+    auth.LOGIN_CONFIG = saved_cfg
     if saved_env is None:
         os.environ.pop("FUV_GEMINI_AUTO_LOGIN", None)
     else:
         os.environ["FUV_GEMINI_AUTO_LOGIN"] = saved_env
+
+# 8b. Without the FUV settings: say which file is missing, and never start a sign-in that cannot work
+with tempfile.TemporaryDirectory() as tmp:
+    missing = os.path.join(tmp, "fuv-wif-login.json")
+    for over in ({"url": None}, {"login_config": missing}, {"url": None, "login_config": missing}):
+        rc, out = run_doctor(print_token=lambda: "", **over)
+        ok(rc == 1 and "FIX  " + config.NO_SETTINGS in out and "ok   settings" not in out, "doctor: names the missing file (%s)" % sorted(over))
+    ok("fix the settings first" in out, "doctor: says to fix the settings before signing in")
+    keep = auth.LOGIN_CONFIG, auth.auto_login, auth.phone_login
+    try:
+        auth.LOGIN_CONFIG = missing
+        started = []
+        auth.auto_login = lambda *a, **k: started.append(1)
+        auth.phone_login = lambda *a, **k: started.append(1)
+        for phone in (False, True):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = cli.login(phone=phone)
+            ok(rc == 1 and not started and config.NO_SETTINGS in err.getvalue(), "login without the file: explains, starts no sign-in (phone=%s)" % phone)
+    finally:
+        auth.LOGIN_CONFIG, auth.auto_login, auth.phone_login = keep
+
+    keep = config.SETTINGS, config.LOGIN_CONFIG, config.PROJECT, config.ENGINE
+    try:
+        config.SETTINGS, config.LOGIN_CONFIG = os.path.join(tmp, "a", "settings.json"), os.path.join(tmp, "b", "login.json")
+        shared = os.path.join(tmp, "fuv-settings.json")
+        def quiet(fn, *a):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                return fn(*a), out.getvalue() + err.getvalue()
+        rc, said = quiet(cli.setup, "https://example.invalid/home/cid/1")
+        ok(rc == 1 and "this is a link" in said and config.NO_SETTINGS in said and not os.path.exists(config.SETTINGS), "setup with a link: explains, saves nothing")
+        config.PROJECT, config.ENGINE = None, None
+        rc, said = quiet(cli.share_settings, shared)
+        ok(rc == 1 and not os.path.exists(shared), "setup --share without settings: writes nothing")
+        first = {"project": "p-1", "engine": "e-1", "login_config": {"audience": "aud-1", "auth_url": "u"}}
+        src = os.path.join(tmp, "first.json")
+        with open(src, "w", encoding="utf-8") as f:
+            json.dump(first, f)
+        rc, said = quiet(cli.setup, src)
+        config.PROJECT, config.ENGINE = config._settings()["project"], config._settings()["engine"]
+        rc2, said = quiet(cli.share_settings, shared)
+        with open(shared, encoding="utf-8") as f:
+            ok(rc == rc2 == 0 and json.load(f) == first, "setup --share gives back the file that setup read")
+        ok(not any(v in said for v in ("p-1", "e-1", "aud-1")), "setup --share does not print the ids")
+        with open(shared, "w", encoding="utf-8") as f:
+            f.write("mine")
+        rc, said = quiet(cli.share_settings, shared)
+        with open(shared, encoding="utf-8") as f:
+            ok(rc == 1 and f.read() == "mine", "setup --share never overwrites a file")
+    finally:
+        config.SETTINGS, config.LOGIN_CONFIG, config.PROJECT, config.ENGINE = keep
 
 # 9. auto_login(force=True) ignores FUV_GEMINI_AUTO_LOGIN=0
 saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")

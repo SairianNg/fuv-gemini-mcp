@@ -26,7 +26,7 @@ terminal.
 
 1. **One person, one seat.** Sign in as yourself. Don't share your sign-in, run this for other people, or make
    extra accounts for more quota.
-2. **Keep `fuv-settings.json` private.** It holds FUV's ids. Never post or commit it.
+2. **Keep `fuv-settings.json` private.** It holds FUV's ids. Send it only to FUV students. Never post or commit it.
 3. **Check Gemini's work.** It makes mistakes, so check its answers and read every change before you use it.
 4. **It can read your Outlook.** Don't use it to dig through mail for others.
 5. **Turn off "Reference saved memories"** in the Gemini web app. It corrupts answers.
@@ -37,7 +37,9 @@ terminal.
 
 - git and Python 3.9 or newer
 - the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`)
-- `fuv-settings.json`, a private file you get from another FUV student
+- `fuv-settings.json`, a private file. Ask an FUV student who already uses fuv-gemini to run
+  `fuv-gemini setup --share` and send you the file. It tells Google where FUV signs in. **The Gemini Enterprise link cannot
+  replace this file**, and an AI agent cannot make it for you.
 - optional: Node 18 or newer, so Gemini can test web pages. Added it later? Run the installer again.
 - on Windows with OpenCode, recommended: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)
   (`winget install Microsoft.PowerShell` or `scoop install pwsh`). The PowerShell that comes with Windows breaks some of
@@ -138,7 +140,7 @@ Run `fuv-gemini doctor` first.
 | --- | --- |
 | `Not signed in` or `HTTP 401` | `fuv-gemini login` |
 | Sign-in hangs, or opens in the wrong browser | [Sign-in help](docs/SIGN-IN.md) |
-| `No FUV settings yet` | `fuv-gemini setup path/to/fuv-settings.json` |
+| `No FUV settings yet` or `NOT READY` | Get `fuv-settings.json` ([what you need](#set-it-up)), then run `fuv-gemini setup path/to/fuv-settings.json` |
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
 | `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` (or launch with `fuv-gemini opencode`). Check `fuv-gemini doctor` if it persists. |

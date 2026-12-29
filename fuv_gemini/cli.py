@@ -3,7 +3,7 @@ import difflib, json, os, signal, subprocess, sys, tempfile, urllib.error
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
-from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, SNAPS, STATE, carbon_note
+from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, NO_SETTINGS, SNAPS, STATE, carbon_note
 from .transport import ask, list_models
 from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
@@ -27,6 +27,9 @@ from .repl import chat
 def setup(path):
     """Save FUV's ids and sign-in settings from the privately shared fuv-settings.json."""
     from .config import SETTINGS, LOGIN_CONFIG
+    if path.lower().startswith(("http://", "https://")):
+        print("fuv-gemini setup: this is a link, not a file. " + NO_SETTINGS, file=sys.stderr)
+        return 1
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -53,7 +56,37 @@ def setup(path):
     return 0
 
 
+def share_settings(path=None):
+    """Write fuv-settings.json again from the saved settings, for another FUV student. It holds no sign-in or token."""
+    from .config import ENGINE, LOGIN_CONFIG, PROJECT
+    path = path or os.path.join(os.path.expanduser("~"), "fuv-settings.json")   # not the current folder: it may be a git repo
+    try:
+        with open(LOGIN_CONFIG, encoding="utf-8") as f:
+            login_config = json.load(f)
+        if not (PROJECT and ENGINE and login_config.get("audience")):
+            raise ValueError("incomplete")
+    except (OSError, ValueError, AttributeError):
+        print("fuv-gemini setup --share: this computer has no complete FUV settings to share", file=sys.stderr)
+        return 1
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"project": PROJECT, "engine": ENGINE, "login_config": login_config}, f, indent=2)
+    except FileExistsError:
+        print("fuv-gemini setup --share: %s already exists; send that file, or move it and try again" % path, file=sys.stderr)
+        return 1
+    except OSError as e:
+        print("fuv-gemini setup --share: could not write the file: %s" % e, file=sys.stderr)
+        return 1
+    print("Saved %s\nSend it privately, and only to FUV students. Do not post or commit it. It does not contain your "
+          "sign-in: each person signs in with their own account." % path)
+    return 0
+
+
 def login(phone=False):
+    if not os.path.isfile(_auth.LOGIN_CONFIG):   # gcloud cannot sign in to FUV without it
+        print("fuv-gemini login: " + NO_SETTINGS, file=sys.stderr)
+        return 1
     if not (_auth.phone_login() if phone else _auth.auto_login("signing in", force=True)):
         print("fuv-gemini login: sign-in did not complete", file=sys.stderr)
         return 1
@@ -433,8 +466,10 @@ def main():
     if args[:1] == ["--mcp"]:
         return mcp()
     if cmd == "setup":
-        if len(args) > 2:
-            sys.exit(_usage_hint("usage: fuv-gemini setup [PATH]", raw_args))
+        if len(args) > 2 or (args[1:] and args[1].startswith("-") and args[1] != "--share"):
+            sys.exit(_usage_hint("usage: fuv-gemini setup [PATH | --share]", raw_args))
+        if args[1:] == ["--share"]:
+            sys.exit(share_settings())
         sys.exit(setup(args[1] if len(args) > 1 else "fuv-settings.json"))
     if cmd in ("login", "signin") or (cmd == "log" and len(args) >= 2 and args[1].lower() == "in"):
         rest = args[2:] if cmd == "log" else args[1:]

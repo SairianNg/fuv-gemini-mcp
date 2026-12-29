@@ -3,8 +3,14 @@
 set -euo pipefail
 # Usage: ./install.sh [path/to/fuv-settings.json]   (a relative path is read from where you ran it)
 SETTINGS_ARG=""
+NEED_FILE='You need a private file, fuv-settings.json. It tells Google where FUV signs in (the workforce pool and provider)
+and which Gemini to use. The Gemini Enterprise link cannot replace it. Ask an FUV student who already uses
+fuv-gemini to run "fuv-gemini setup --share" and send you the file.'
+case "${1:-}" in
+  http://*|https://*) echo "This is a link, not a file: $1"; echo "$NEED_FILE"; exit 1 ;;
+esac
 if [ -n "${1:-}" ]; then
-  [ -f "$1" ] || { echo "No such file: $1 (the path to your fuv-settings.json)"; exit 1; }
+  [ -f "$1" ] || { echo "No such file: $1"; echo "$NEED_FILE"; exit 1; }
   SETTINGS_ARG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 fi
 cd "$(dirname "$0")"
@@ -37,8 +43,12 @@ fi
 # FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
 SETTINGS_FILE="${SETTINGS_ARG:-fuv-settings.json}"
 if [ -f "$SETTINGS_FILE" ]; then ~/.local/bin/fuv-gemini setup "$SETTINGS_FILE" || exit 1
-elif [ -f ~/.local/share/fuv-gemini/settings.json ]; then echo "FUV settings: already saved"
-else echo "FUV settings: none yet. Get fuv-settings.json from whoever shared fuv-gemini, then: ./install.sh path/to/fuv-settings.json"; fi
+elif grep -qs '"project"' ~/.local/share/fuv-gemini/settings.json \
+  && [ -f "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}/fuv-wif-login.json" ]; then echo "FUV settings: already saved"
+else
+  printf '\nNOT READY: the program is installed, but it cannot sign in or reach Gemini yet.\n%s\nThen run: ./install.sh path/to/fuv-settings.json\n' "$NEED_FILE"
+  exit 1
+fi
 
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to your PATH." ;; esac
 cat <<'MSG'
