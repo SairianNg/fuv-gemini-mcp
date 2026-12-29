@@ -121,8 +121,8 @@ for argv in (["maps", "of", "Vietnam"], ["explain", "-rf", "in", "rm"], ["math",
              ["maps", "of", "Vietnam", "--allow"], ["temperature", "-5", "in", "Fahrenheit"]):
     r = run_cli(argv, ask_fn=lambda q, *a, **k: ("got: " + q, None))
     ok("got: " + " ".join(argv) in r["out"], "%r is still a question" % argv)
-r = run_cli(["ask", "hi"], ask_fn=lambda *a, **k: (cli.GREETING, None))
-ok(cli.GREETING in r["out"] and "fuv-gemini help" in r["out"], "a skipped greeting: points to the list of commands")
+r = run_cli(["ask", "hi"], ask_fn=lambda *a, **k: (cli._transport.GREETING, None))
+ok(cli._transport.GREETING in r["out"] and "fuv-gemini help" in r["out"], "a skipped greeting: points to the list of commands")
 
 # 2. B: Explicit `ask` always asks Gemini, even for a single word or a command name
 for argv, want_q in [

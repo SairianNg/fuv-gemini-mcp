@@ -4,7 +4,7 @@ import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, SNAPS, STATE, carbon_note
-from .transport import GREETING, ask, list_models
+from .transport import ask, list_models
 from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
@@ -14,7 +14,7 @@ from . import mapaccess
 from .serve import PORT, serve
 from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
-from . import auth as _auth
+from . import auth as _auth, transport as _transport
 from .auth import renew_if_old
 from .doctor import doctor, probe_serve, serve_status
 from .ocfg import configured_port, settings_files
@@ -649,6 +649,6 @@ def main():
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         open(STATE, "w", encoding="utf-8").write(sess)
     print(out)
-    if out == GREETING:
+    if out == _transport.GREETING:
         print("For the list of commands, use: fuv-gemini help")
 
