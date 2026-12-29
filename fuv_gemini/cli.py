@@ -4,7 +4,7 @@ import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, SNAPS, STATE, carbon_note
-from .transport import ask, list_models
+from .transport import GREETING, ask, list_models
 from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
@@ -159,6 +159,22 @@ def _usage_hint(usage, raw_args):
     if any(not a.startswith("-") for a in raw_args[1:]):
         return '%s\nTo ask Gemini a question, use: fuv-gemini ask "%s"' % (usage, " ".join(raw_args))
     return usage
+
+
+def _mistyped(args):
+    """What to say when `args` looks like a mistyped command (`logn`, `maps --allow`), or None when it is a question."""
+    if not args or len(args[0].split()) != 1:
+        return None
+    word, rest = args[0], args[1:]
+    guess = difflib.get_close_matches(word.lower(), COMMANDS, n=1, cutoff=0.6)
+    options = [bool(_re.match(r"--?[A-Za-z]", a)) for a in rest]
+    # `maps of Vietnam` is a question; an option right after the word means a command was meant
+    if rest and not (options[0] and (guess or all(options))):
+        return None
+    typed = " ".join('"%s"' % a if " " in a else a for a in rest)
+    hint = "" if not guess else " Did you mean: fuv-gemini %s %s" % (guess[0], typed) if rest else " Did you mean %s?" % guess[0]
+    return 'Unknown command "%s".%s%sTo ask Gemini, use: fuv-gemini ask "%s"' % (
+        word, hint, "\n" if rest else " ", " ".join(args).replace('"', "'"))
 
 
 def _clean_cmd(args, raw_args):
@@ -612,11 +628,9 @@ def main():
         else:
             print(sys.modules[__package__].__doc__)
             return
-    if not explicit_ask and not has_ask_flag and len(args) == 1 and len(args[0].split()) == 1:
-        word = args[0]
-        guess = difflib.get_close_matches(word.lower(), COMMANDS, n=1, cutoff=0.6)
-        hint = " Did you mean %s?" % guess[0] if guess else ""
-        sys.exit('Unknown command "%s".%s To ask Gemini, use: fuv-gemini ask "%s"' % (word, hint, word))
+    mistyped = None if explicit_ask or has_ask_flag else _mistyped(args)
+    if mistyped:
+        sys.exit(mistyped)
     if not args and sys.stdin.isatty():
         print(sys.modules[__package__].__doc__)
         return
@@ -635,4 +649,6 @@ def main():
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         open(STATE, "w", encoding="utf-8").write(sess)
     print(out)
+    if out == GREETING:
+        print("For the list of commands, use: fuv-gemini help")
 
