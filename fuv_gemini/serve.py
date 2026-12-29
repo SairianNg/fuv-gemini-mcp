@@ -228,8 +228,8 @@ def _friendly(err):
     """Turn a failure from answer() into a readable assistant reply, or None to keep it as an error."""
     if "PROMPT_TOO_LARGE" in err or err == "prompt is too long for this model":
         return None
-    if err.startswith("No FUV settings yet"):
-        return "\u26a0 " + err
+    if err == " ".join(transport.NO_SETTINGS.split()):     # errors arrive on one line; the steps read better on their own lines
+        return "\u26a0 " + transport.NO_SETTINGS
     if err.startswith("network error"):
         if "timed out" in err.lower() or "TimeoutError" in err:
             return "\u26a0 Google took too long to respond (timed out). Send your message again, or switch to a faster model (Neon or Hydrogen)."

@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 # Install fuv-gemini for ONE person (you), on your own computer. See README.md.
 set -euo pipefail
-# Usage: ./install.sh [path/to/fuv-settings.json]   (a relative path is read from where you ran it)
+# Usage: ./install.sh [path/to/fuv-settings.json | sign-in address]   (a relative path is read from where you ran it)
 SETTINGS_ARG=""
-NEED_FILE='You need a private file, fuv-settings.json. It tells Google where FUV signs in (the workforce pool and provider)
-and which Gemini to use. The Gemini Enterprise link cannot replace it. Ask an FUV student who already uses
-fuv-gemini to run "fuv-gemini setup --share" and send you the file.'
 case "${1:-}" in
-  http://*|https://*) echo "This is a link, not a file: $1"; echo "$NEED_FILE"; exit 1 ;;
+  http://*|https://*) SETTINGS_ARG="$1"; set -- ;;   # FUV's sign-in address: `fuv-gemini setup` reads it
 esac
 if [ -n "${1:-}" ]; then
-  [ -f "$1" ] || { echo "No such file: $1"; echo "$NEED_FILE"; exit 1; }
+  [ -f "$1" ] || { echo "No such file: $1 (the path to your fuv-settings.json)"; exit 1; }
   SETTINGS_ARG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 fi
 cd "$(dirname "$0")"
@@ -41,21 +38,16 @@ else
 fi
 
 # FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
-SETTINGS_FILE="${SETTINGS_ARG:-fuv-settings.json}"
-if [ -f "$SETTINGS_FILE" ]; then ~/.local/bin/fuv-gemini setup "$SETTINGS_FILE" || exit 1
-elif grep -qs '"project"' ~/.local/share/fuv-gemini/settings.json \
-  && [ -f "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}/fuv-wif-login.json" ]; then echo "FUV settings: already saved"
-else
-  printf '\nNOT READY: the program is installed, but it cannot sign in or reach Gemini yet.\n%s\nThen run: ./install.sh path/to/fuv-settings.json\n' "$NEED_FILE"
-  exit 1
-fi
+# Without a file, setup asks the person for what is missing (or, with nobody at a terminal, says what to do and fails).
+if [ -n "$SETTINGS_ARG" ]; then ~/.local/bin/fuv-gemini setup "$SETTINGS_ARG" || exit 1
+else ~/.local/bin/fuv-gemini setup || exit 1; fi      # reads fuv-settings.json in this folder when it is there
 
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to your PATH." ;; esac
 cat <<'MSG'
 
 Next:
   1. Sign in with YOUR FUV account:
-       gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
+       ~/.local/bin/fuv-gemini login
   2. Test:   fuv-gemini "say hi in five words"
   3. Add to Claude Code:
        claude mcp add --scope user fuv-gemini -- ~/.local/bin/fuv-gemini --mcp

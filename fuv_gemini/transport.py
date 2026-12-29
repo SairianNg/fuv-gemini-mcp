@@ -93,6 +93,15 @@ def _pause(seconds, gone):
         _time.sleep(1)
 
 
+def list_projects(tok):
+    """Ids of the active Google projects this account can see (an FUV student sees one). For setup: PROJECT is not known yet."""
+    req = urllib.request.Request("https://cloudresourcemanager.googleapis.com/v1/projects",
+                                 headers={"Authorization": "Bearer " + tok})
+    with _open(req, timeout=CONNECT_TIMEOUT) as r:
+        found = json.loads(r.read()).get("projects") or []
+    return [p["projectId"] for p in found if p.get("lifecycleState") == "ACTIVE" and p.get("projectId")]
+
+
 def _urlopen_auth(url, timeout, read, data=None, method=None, headers=None):
     """Open an authenticated Google request; on 401, forget the token, fetch a fresh one, and retry once."""
     meta = getattr(_CTX, "meta", None)

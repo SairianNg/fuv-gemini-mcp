@@ -1,23 +1,13 @@
 # Install fuv-gemini for ONE person (you), on your own computer. See README.md.
-# Usage: install.ps1 [path\to\fuv-settings.json]
+# Usage: install.ps1 [path\to\fuv-settings.json | sign-in address]
 param([string]$SettingsFile = "fuv-settings.json")
 $ErrorActionPreference = "Stop"
-$NeedFile = @'
-You need a private file, fuv-settings.json. It tells Google where FUV signs in (the workforce pool and provider)
-and which Gemini to use. The Gemini Enterprise link cannot replace it. Ask an FUV student who already uses
-fuv-gemini to run "fuv-gemini setup --share" and send you the file.
-'@
-if ($SettingsFile -match '^https?://') {
-    Write-Host "This is a link, not a file: $SettingsFile"
-    Write-Host $NeedFile
+$IsAddress = $SettingsFile -match '^https?://'
+if ($PSBoundParameters.ContainsKey("SettingsFile") -and -not $IsAddress -and -not (Test-Path $SettingsFile)) {
+    Write-Host "No such file: $SettingsFile (the path to your fuv-settings.json)"
     exit 1
 }
-if ($PSBoundParameters.ContainsKey("SettingsFile") -and -not (Test-Path $SettingsFile)) {
-    Write-Host "No such file: $SettingsFile"
-    Write-Host $NeedFile
-    exit 1
-}
-if (Test-Path $SettingsFile) { $SettingsFile = (Resolve-Path $SettingsFile).Path }   # before moving to the repo folder
+if (-not $IsAddress -and (Test-Path $SettingsFile)) { $SettingsFile = (Resolve-Path $SettingsFile).Path }   # before moving to the repo folder
 Set-Location $PSScriptRoot
 $PW_VERSION = "1.62.1"
 
@@ -95,19 +85,15 @@ if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS
 }
 
 # FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
-$Saved = Join-Path $DataDir "settings.json"
-if (Test-Path $SettingsFile) {
+# Without a file, setup asks the person for what is missing (or, with nobody at a terminal, says what to do and fails).
+if ($IsAddress) {
+    & $Launcher setup ($SettingsFile -split '[?&]')[0]   # cmd.exe would run what follows an "&"
+} elseif (Test-Path $SettingsFile) {
     & $Launcher setup $SettingsFile
-    if ($LASTEXITCODE -ne 0) { exit 1 }
-} elseif ((Test-Path $Saved) -and (Select-String -Quiet -SimpleMatch '"project"' $Saved) -and
-          (Test-Path (Join-Path $GcloudDir "fuv-wif-login.json"))) {
-    Write-Host "FUV settings: already saved"
 } else {
-    Write-Host "`nNOT READY: the program is installed, but it cannot sign in or reach Gemini yet."
-    Write-Host $NeedFile
-    Write-Host "Then run: powershell -ExecutionPolicy Bypass -File install.ps1 path\to\fuv-settings.json"
-    exit 1
+    & $Launcher setup
 }
+if ($LASTEXITCODE -ne 0) { exit 1 }
 
 $pathEntries = ($env:PATH -split ';') | ForEach-Object { $_.TrimEnd('\') }
 if ($pathEntries -notcontains $BinDir.TrimEnd('\')) {
@@ -118,7 +104,7 @@ Write-Host @'
 
 Next:
   1. Sign in with YOUR FUV account:
-       gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"
+       fuv-gemini login
   2. Test:   fuv-gemini "say hi in five words"
   3. Add to Claude Code:
        claude mcp add --scope user fuv-gemini -- "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" --mcp

@@ -1,5 +1,5 @@
 """Offline tests for fuv-gemini doctor and fuv-gemini login."""
-import contextlib, io, json, os, sys, tempfile, urllib.error
+import contextlib, io, json, os, sys, tempfile, urllib.error, urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import auth, cli, config, doctor as D, transport
@@ -124,6 +124,7 @@ saved_argv = sys.argv[:]
 saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")
 saved_doc = cli.doctor
 saved_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, __file__   # any file that exists
+saved_ids, (config.PROJECT, config.ENGINE) = (config.PROJECT, config.ENGINE), ("p", "e")   # saved: login looks nothing up
 try:
     calls = []
     os.environ["FUV_GEMINI_AUTO_LOGIN"] = "0"
@@ -176,6 +177,7 @@ finally:
     sys.argv = saved_argv
     cli.doctor = saved_doc
     auth.LOGIN_CONFIG = saved_cfg
+    config.PROJECT, config.ENGINE = saved_ids
     if saved_env is None:
         os.environ.pop("FUV_GEMINI_AUTO_LOGIN", None)
     else:
@@ -198,7 +200,7 @@ with tempfile.TemporaryDirectory() as tmp:
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 rc = cli.login(phone=phone)
-            ok(rc == 1 and not started and config.NO_SETTINGS in err.getvalue(), "login without the file: explains, starts no sign-in (phone=%s)" % phone)
+            ok(rc == 1 and not started and config.NO_ADDRESS in err.getvalue(), "login without the sign-in settings: explains, starts no sign-in (phone=%s)" % phone)
     finally:
         auth.LOGIN_CONFIG, auth.auto_login, auth.phone_login = keep
 
@@ -210,8 +212,54 @@ with tempfile.TemporaryDirectory() as tmp:
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 return fn(*a), out.getvalue() + err.getvalue()
-        rc, said = quiet(cli.setup, "https://example.invalid/home/cid/1")
-        ok(rc == 1 and "this is a link" in said and config.NO_SETTINGS in said and not os.path.exists(config.SETTINGS), "setup with a link: explains, saves nothing")
+        path = "locations/global/workforcePools/pool-1/providers/prov-1"
+        good = "https://auth.cloud.google/signin/" + path
+        def enc(a): return urllib.parse.quote(a, safe="")
+        for bad in ("https://vertexaisearch.cloud.google.com/home/cid/1", "https://auth.cloud.google/signin", "https://example.invalid/" + path,
+                    "https://auth.cloud.google.example.invalid/" + path, "https://evilcloud.google/" + path, "http://auth.cloud.google/" + path,
+                    "https://[bad/" + path):
+            rc, said = quiet(cli.setup, bad)
+            ok(rc == 1 and config.ADDRESS_STEPS in said and not os.path.exists(config.LOGIN_CONFIG), "setup refuses %s and shows the steps" % bad[:60])
+        for a in (good, good + "?continueUrl=https://vertexaisearch.cloud.google/home/cid/1&hl=en", ' "%s" ' % good,
+                  "https://auth.cloud.google/x?next=" + enc(good), "https://auth.cloud.google/x?next=" + enc(enc(good))):
+            made = cli._login_config(a)
+            ok(made and made["audience"] == "//iam.googleapis.com/" + path and made["auth_url"].startswith("https://auth.cloud.google/"), "reads pool and provider: %s" % a[:70])
+
+        class _In(io.StringIO):
+            def isatty(self): return True
+        def guided(typed):
+            old, sys.stdin = sys.stdin, typed
+            try:
+                return quiet(cli.setup_guided)
+            finally:
+                sys.stdin = old
+        config.PROJECT, config.ENGINE = None, None
+        for typed, name in ((io.StringIO(good + "\n"), "no terminal"), (_In(""), "input closed"), (_In("\n"), "only Enter")):
+            rc, said = guided(typed)
+            ok(rc == 1 and "NOT READY" in said and config.ADDRESS_STEPS in said and not os.path.exists(config.LOGIN_CONFIG), "guided setup, %s: says what to do, fails" % name)
+        rc, said = guided(_In(good + "\n"))
+        ok(rc == 0 and os.path.exists(config.LOGIN_CONFIG) and "fuv-gemini login" in said and config.NO_ENGINE in said, "guided setup saves the pasted address and says the engine is still missing")
+        rc, said = guided(_In(""))
+        ok(rc == 0 and config.NO_PROJECT in said and "Paste" not in said, "guided setup does not ask again for a saved address")
+        config.PROJECT, config.ENGINE = "p", "e"
+        rc, said = guided(_In(""))
+        ok(rc == 0 and said.strip() == "FUV settings: already saved", "guided setup with everything saved asks nothing")
+
+        cli._save_private(config.SETTINGS, {"browser": "firefox"})
+        config.PROJECT, config.ENGINE = None, None
+        keep_login = auth.LOGIN_CONFIG, auth.auto_login, auth._print_token, transport._open
+        try:
+            auth.LOGIN_CONFIG, auth.auto_login, auth._print_token = config.LOGIN_CONFIG, lambda *a, **k: True, lambda: "tok"
+            for projects, want in (([], None), (["a", "b"], None), (["a"], "a")):
+                transport._open = lambda req, timeout=0: _FakeResp({"projects": [{"projectId": p, "lifecycleState": "ACTIVE"} for p in projects] + [{"projectId": "old", "lifecycleState": "DELETE_REQUESTED"}]})
+                rc, said = quiet(cli.login)
+                ok(rc == 0 and config._settings().get("project") == want and config._settings()["browser"] == "firefox", "login with %d projects saves %s and keeps your own settings" % (len(projects), want))
+            transport._open = lambda req, timeout=0: (_ for _ in ()).throw(_http_err(403))
+            rc, said = quiet(cli.login)
+            ok(rc == 0 and "could not look up" in said, "login: a failed project lookup does not undo the sign-in")
+        finally:
+            auth.LOGIN_CONFIG, auth.auto_login, auth._print_token, transport._open = keep_login
+        os.remove(config.SETTINGS); os.remove(config.LOGIN_CONFIG)
         config.PROJECT, config.ENGINE = None, None
         rc, said = quiet(cli.share_settings, shared)
         ok(rc == 1 and not os.path.exists(shared), "setup --share without settings: writes nothing")

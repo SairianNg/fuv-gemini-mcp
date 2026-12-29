@@ -100,6 +100,13 @@ for err, expect, label in [
     smatched = (text == expect) if label == "no settings" else (expect in text)
     ok(st == 200 and not any("error" in e for e in ev) and text.startswith("\u26a0") and smatched and fin == ["stop"] and raw.rstrip().endswith("data: [DONE]"), "friendly stream: " + label)
 
+_keep_text = S.transport.NO_SETTINGS
+for name in ("NO_ADDRESS", "NO_PROJECT", "NO_ENGINE"):
+    S.transport.NO_SETTINGS = getattr(_cfg, name)
+    st, r = ask(RuntimeError(S.transport.NO_SETTINGS))
+    ok(st == 200 and r["choices"][0]["message"]["content"] == "\u26a0 " + getattr(_cfg, name), "missing settings reach the chat unchanged: " + name)
+S.transport.NO_SETTINGS = _keep_text
+
 big = RuntimeError('HTTP 400: "reason": "PROMPT_TOO_LARGE", "domain": "d')
 st, r = ask(big); ok(st == 400 and r["error"]["code"] == "context_length_exceeded" and "prompt is too long" in r["error"]["message"], "too-long chat: the words OpenCode knows")
 asked.clear(); replies[:] = [big]; raw = call({"model": "neon", "messages": USER, "stream": True})[1]

@@ -11,10 +11,13 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
 - Never print, commit or send their sign-in tokens, `~/.config/gcloud/` files, or their email.
 - FUV's ids are not in this repo; they are in the private `fuv-settings.json` the person got from
   another FUV student. Never commit, print or upload that file, `settings.json`, or `fuv-wif-login.json`.
-- **Ask for `fuv-settings.json` first.** If the person does not have it, stop: tell them to ask an FUV student who already
-  uses fuv-gemini to run `fuv-gemini setup --share` and send them the file. You cannot make this file: it holds FUV's
-  workforce pool and provider (without them `gcloud` cannot sign in) and the project and engine ids. The Gemini Enterprise link does not replace it, so don't build the file from
-  the link, guess the ids, or search for them.
+- **Ask for `fuv-settings.json` first.** An FUV student who already uses fuv-gemini can make it with
+  `fuv-gemini setup --share`. If the person cannot get it, ask them for FUV's sign-in address. Tell them to:
+  1. open Gemini Enterprise in their browser and sign in,
+  2. sign out of Gemini Enterprise,
+  3. copy the whole address that the browser shows now, and give it to you.
+  It has `workforcePools` and `providers` in it; `gcloud` cannot sign in to FUV without them. The normal Gemini Enterprise link
+  does not have them. Do not guess the ids or search for them.
 
 ## Steps
 
@@ -24,8 +27,9 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
 2. Ask the person where they saved `fuv-settings.json`, then from this folder run
    `./install.sh path/to/fuv-settings.json` (Windows PowerShell:
    `powershell -ExecutionPolicy Bypass -File install.ps1 path\to\fuv-settings.json`, or WSL like Linux).
-   Without the file the installer says `NOT READY` and exits with 1: sign-in and Gemini cannot work until the person has the
-   file and you run the installer again with it. It copies `fuv-gemini` to `~/.local/bin` (`%LOCALAPPDATA%\fuv-gemini\bin`),
+   With only the sign-in address, give the installer the address in quotes, without the part from `?`. After sign-in, fuv-gemini
+   finds the project, but the engine id must still come from another student's `fuv-settings.json`. With neither, the installer
+   says `NOT READY` and exits with 1. It copies `fuv-gemini` to `~/.local/bin` (`%LOCALAPPDATA%\fuv-gemini\bin`),
    the page checker to `~/.local/share/fuv-gemini/` (`%LOCALAPPDATA%\fuv-gemini\`), saves FUV's ids
    there and the login config to `~/.config/gcloud/` (`%APPDATA%\gcloud\`), and installs Playwright Chromium for page
    checks. Read its output; "page checks: off" is fine.
