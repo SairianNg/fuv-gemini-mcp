@@ -72,7 +72,7 @@ def _login_config(address):
 
 
 def _setup_address(address):
-    from .config import ADDRESS_STEPS, ENGINE, LOGIN_CONFIG, NO_ENGINE
+    from .config import ADDRESS_STEPS, LOGIN_CONFIG
     found = _login_config(address)
     if not found:
         print("fuv-gemini setup: this address does not have FUV's workforce pool and provider in it. The normal Gemini "
@@ -80,14 +80,12 @@ def _setup_address(address):
         return 1
     _save_private(LOGIN_CONFIG, found)
     print("Sign-in address saved. Next, sign in: fuv-gemini login")
-    if not ENGINE:
-        print("\n" + NO_ENGINE)
     return 0
 
 
 def setup_guided():
     """`fuv-gemini setup` without a file: ask for what is still missing."""
-    from .config import ADDRESS_STEPS, ENGINE, LOGIN_CONFIG, NO_ADDRESS, NO_ENGINE, NO_PROJECT, PROJECT
+    from .config import ADDRESS_STEPS, LOGIN_CONFIG, NO_ADDRESS, NO_PROJECT, PROJECT
     if not os.path.isfile(LOGIN_CONFIG):
         address = ""
         if sys.stdin and sys.stdin.isatty():
@@ -100,12 +98,7 @@ def setup_guided():
             print("NOT READY: fuv-gemini cannot sign in yet.\n" + NO_ADDRESS, file=sys.stderr)
             return 1
         return _setup_address(address)
-    if PROJECT and ENGINE:
-        print("FUV settings: already saved")
-    if not PROJECT:
-        print(NO_PROJECT)
-    if not ENGINE:
-        print("\n" + NO_ENGINE)
+    print("FUV settings: already saved" if PROJECT else NO_PROJECT)
     return 0
 
 
@@ -151,7 +144,7 @@ def share_settings(path=None):
     try:
         with open(LOGIN_CONFIG, encoding="utf-8") as f:
             login_config = json.load(f)
-        if not (PROJECT and ENGINE and login_config.get("audience")):
+        if not (PROJECT and login_config.get("audience")):
             raise ValueError("incomplete")
     except (OSError, ValueError, AttributeError):
         print("fuv-gemini setup --share: this computer has no complete FUV settings to share", file=sys.stderr)
@@ -172,7 +165,7 @@ def share_settings(path=None):
 
 
 def login(phone=False):
-    from .config import ENGINE, NO_ADDRESS, NO_ENGINE, PROJECT
+    from .config import NO_ADDRESS, PROJECT
     if not os.path.isfile(_auth.LOGIN_CONFIG):   # gcloud cannot sign in to FUV without it
         print("fuv-gemini login: cannot sign in yet.\n" + NO_ADDRESS, file=sys.stderr)
         return 1
@@ -188,8 +181,6 @@ def login(phone=False):
         print("signed in")
         if not PROJECT:
             _find_project(tok)
-        if not ENGINE:
-            print(NO_ENGINE)
         return 0
     print("fuv-gemini login: sign-in finished, but no access token was found", file=sys.stderr)
     return 1

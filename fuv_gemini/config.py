@@ -11,8 +11,8 @@ GCLOUD_DIR = (os.environ.get("CLOUDSDK_CONFIG")
                   if sys.platform == "win32" else os.path.expanduser("~/.config/gcloud")))
 DATA_DIR = (os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "fuv-gemini")
             if sys.platform == "win32" else os.path.expanduser("~/.local/share/fuv-gemini"))
-# FUV's ids are not in this repo: `fuv-gemini setup fuv-settings.json` saves them here (the file is
-# shared privately inside FUV). FUV_GEMINI_PROJECT / FUV_GEMINI_ENGINE override it.
+# FUV's project, workforce pool and provider are not in this repo: `fuv-gemini setup` and `login` save them on this computer.
+# FUV_GEMINI_PROJECT / FUV_GEMINI_ENGINE override the saved ones.
 SETTINGS = os.path.join(DATA_DIR, "settings.json")
 LOGIN_CONFIG = os.path.join(GCLOUD_DIR, "fuv-wif-login.json")
 
@@ -26,25 +26,26 @@ def _settings():
 
 
 PROJECT = os.environ.get("FUV_GEMINI_PROJECT") or _settings().get("project")
-ENGINE = os.environ.get("FUV_GEMINI_ENGINE") or _settings().get("engine")
+# FUV's engine id is the project id, "_" and this number. Google does not let students look the engine id up, so the number is
+# here. Do not write the whole engine id here: it has the project id in it.
+ENGINE_NUMBER = "1795424912024"
+ENGINE = (os.environ.get("FUV_GEMINI_ENGINE") or _settings().get("engine")
+          or (PROJECT and "%s_%s" % (PROJECT, ENGINE_NUMBER)))
 # Browser for the automatic sign-in, e.g. "firefox" (else the system default). settings.json "browser".
 LOGIN_BROWSER = os.environ.get("FUV_GEMINI_BROWSER") or _settings().get("browser") or ""
 URL = (("https://discoveryengine.googleapis.com/v1alpha/projects/%s/locations/global/"
         "collections/default_collection/engines/%s/assistants/default_assistant:streamAssist"
-        % (PROJECT, ENGINE)) if PROJECT and ENGINE else None)
+        % (PROJECT, ENGINE)) if PROJECT else None)
 # How a student gets the settings. The address after signing out has FUV's workforce pool and provider in it, which gcloud
-# needs to sign in; after sign-in the project is looked up. Google does not let students look up the engine id.
+# needs to sign in; after sign-in the project is looked up.
 ADDRESS_STEPS = """To sign in, fuv-gemini needs FUV's sign-in address. You can find it in your browser:
   1. Open Gemini Enterprise and sign in with your Fulbright account.
   2. Sign out of Gemini Enterprise.
   3. Copy the whole address that the browser shows now. It has "workforcePools" and "providers" in it."""
 NO_ADDRESS = (ADDRESS_STEPS + "\nThen run `fuv-gemini setup` and paste the address.\n"
               "Do you have the file fuv-settings.json? Then run: fuv-gemini setup path/to/fuv-settings.json")
-NO_ENGINE = ("One FUV setting is missing: the engine id. Ask an FUV student who already uses fuv-gemini to run "
-             "`fuv-gemini setup --share` and send you the file. Then run: fuv-gemini setup path/to/fuv-settings.json")
 NO_PROJECT = "FUV's project is not saved yet. Run `fuv-gemini login`: it finds the project after you sign in."
-NO_SETTINGS = ("No FUV settings yet. " + NO_ADDRESS if not os.path.isfile(LOGIN_CONFIG) else
-               NO_PROJECT if not PROJECT else NO_ENGINE)
+NO_SETTINGS = NO_PROJECT if os.path.isfile(LOGIN_CONFIG) else "No FUV settings yet. " + NO_ADDRESS
 
 
 # Gemini 4: carbon = flagship, neon = middle, hydrogen = fast everyday, argon = efficient reasoning.

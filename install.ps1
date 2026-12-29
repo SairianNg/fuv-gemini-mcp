@@ -84,8 +84,8 @@ if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS
     Write-Host "page checks: off (no node found; install Node 18+ and rerun to turn them on)"
 }
 
-# FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
-# Without a file, setup asks the person for what is missing (or, with nobody at a terminal, says what to do and fails).
+# The sign-in settings are not in the repo: they come from FUV's sign-in address, or a privately shared fuv-settings.json.
+# With neither, setup asks the person for the address (or, with nobody at a terminal, says what to do and fails).
 if ($IsAddress) {
     # Not through the .cmd launcher: cmd.exe would run what follows an "&", and the ids can come after it.
     $py = @($pyCmd -split ' ')

@@ -26,7 +26,7 @@ terminal.
 
 1. **One person, one seat.** Sign in as yourself. Don't share your sign-in, run this for other people, or make
    extra accounts for more quota.
-2. **Keep `fuv-settings.json` private.** It holds FUV's ids. Send it only to FUV students. Never post or commit it.
+2. **Keep `fuv-settings.json` private.** It holds FUV's sign-in settings. Send it only to FUV students. Never post or commit it.
 3. **Check Gemini's work.** It makes mistakes, so check its answers and read every change before you use it.
 4. **It can read your Outlook.** Don't use it to dig through mail for others.
 5. **Turn off "Reference saved memories"** in the Gemini web app. It corrupts answers.
@@ -37,8 +37,7 @@ terminal.
 
 - git and Python 3.9 or newer
 - the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`)
-- FUV's settings. The easy way is `fuv-settings.json`, a private file. Ask an FUV student who already uses fuv-gemini to run
-  `fuv-gemini setup --share` and send you the file. No file? See [Set up without the file](#set-up-without-the-file).
+- FUV's sign-in address. The installer asks for it. See [Find the sign-in address](#find-the-sign-in-address).
 - optional: Node 18 or newer, so Gemini can test web pages. Added it later? Run the installer again.
 - on Windows with OpenCode, recommended: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)
   (`winget install Microsoft.PowerShell` or `scoop install pwsh`). The PowerShell that comes with Windows breaks some of
@@ -46,14 +45,12 @@ terminal.
 
 ### 1. Install
 
-If you saved `fuv-settings.json` somewhere other than Downloads, change the path in the last line.
-
 Linux, macOS or WSL:
 
 ```bash
 git clone https://github.com/SairianNg/fuv-gemini-mcp.git
 cd fuv-gemini-mcp
-./install.sh ~/Downloads/fuv-settings.json
+./install.sh
 ```
 
 Windows (PowerShell):
@@ -61,22 +58,24 @@ Windows (PowerShell):
 ```powershell
 git clone https://github.com/SairianNg/fuv-gemini-mcp.git
 cd fuv-gemini-mcp
-powershell -ExecutionPolicy Bypass -File install.ps1 "$HOME\Downloads\fuv-settings.json"
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 If the installer asks you to add a folder to your `PATH`, do that and open a new terminal.
 
-#### Set up without the file
+#### Find the sign-in address
 
-Run the installer without a path at the end. It asks you for FUV's sign-in address. To find the address:
+The installer asks you for FUV's sign-in address. To find it:
 
 1. Open Gemini Enterprise in your browser and sign in with your Fulbright account.
 2. Sign out of Gemini Enterprise.
 3. Copy the whole address that the browser shows now. It has `workforcePools` and `providers` in it.
 
 Paste it when the installer asks. The normal Gemini Enterprise link does not work here. After you sign in (step 2),
-fuv-gemini finds FUV's project. **One setting is still missing: the engine id.** Google does not show it to students, so you
-get it from another student's `fuv-settings.json`. (The id after `cid` in the address is a different id.)
+fuv-gemini finds the other settings by itself.
+
+**Do you have `fuv-settings.json` from another FUV student?** Then you do not need the address: put the path to the file at the
+end of the installer command. A student who already uses fuv-gemini can make the file with `fuv-gemini setup --share`.
 
 ### 2. Sign in
 
@@ -152,7 +151,6 @@ Run `fuv-gemini doctor` first.
 | `Not signed in` or `HTTP 401` | `fuv-gemini login` |
 | Sign-in hangs, or opens in the wrong browser | [Sign-in help](docs/SIGN-IN.md) |
 | `No FUV settings yet` or `NOT READY` | Run `fuv-gemini setup`. It asks for what is missing ([where to find it](#set-up-without-the-file)). |
-| `the engine id` is missing | Get `fuv-settings.json` from another FUV student, then run `fuv-gemini setup path/to/fuv-settings.json` |
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
 | `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` (or launch with `fuv-gemini opencode`). Check `fuv-gemini doctor` if it persists. |

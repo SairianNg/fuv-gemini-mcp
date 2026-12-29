@@ -1,5 +1,5 @@
 """Offline tests for fuv-gemini doctor and fuv-gemini login."""
-import contextlib, io, json, os, sys, tempfile, urllib.error, urllib.parse
+import contextlib, io, json, os, subprocess, sys, tempfile, urllib.error, urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import auth, cli, config, doctor as D, transport
@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
             rc, said = guided(typed)
             ok(rc == 1 and "NOT READY" in said and config.ADDRESS_STEPS in said and not os.path.exists(config.LOGIN_CONFIG), "guided setup, %s: says what to do, fails" % name)
         rc, said = guided(_In(signed_out + "\n"))
-        ok(rc == 0 and os.path.exists(config.LOGIN_CONFIG) and "fuv-gemini login" in said and config.NO_ENGINE in said, "guided setup saves the pasted address and says the engine is still missing")
+        ok(rc == 0 and os.path.exists(config.LOGIN_CONFIG) and "fuv-gemini login" in said and "missing" not in said, "guided setup saves the pasted address; nothing else is asked for")
         rc, said = guided(_In(""))
         ok(rc == 0 and config.NO_PROJECT in said and "Paste" not in said, "guided setup does not ask again for a saved address")
         config.PROJECT, config.ENGINE = "p", "e"
@@ -283,6 +283,15 @@ with tempfile.TemporaryDirectory() as tmp:
             ok(rc == 1 and f.read() == "mine", "setup --share never overwrites a file")
     finally:
         config.SETTINGS, config.LOGIN_CONFIG, config.PROJECT, config.ENGINE = keep
+
+# 8c. The engine id is made from the project id: the sign-in address and the project are enough. A saved or set one still wins.
+with tempfile.TemporaryDirectory() as tmp:
+    base = {k: v for k, v in os.environ.items() if not k.startswith("FUV_GEMINI_")}
+    base.update(LOCALAPPDATA=tmp, HOME=tmp, USERPROFILE=tmp, FUV_GEMINI_PROJECT="p-1")
+    for more, want in (({}, "p-1_" + config.ENGINE_NUMBER), ({"FUV_GEMINI_ENGINE": "e-1"}, "e-1")):
+        r = subprocess.run([sys.executable, "-c", "from fuv_gemini import config; print(config.URL)"], env=dict(base, **more),
+                           cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), capture_output=True, text=True)
+        ok("/projects/p-1/" in r.stdout and "/engines/%s/" % want in r.stdout, "engine id: %s" % ("set by hand" if more else "made from the project"))
 
 # 9. auto_login(force=True) ignores FUV_GEMINI_AUTO_LOGIN=0
 saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")

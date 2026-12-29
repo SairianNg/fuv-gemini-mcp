@@ -9,10 +9,9 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
   someone else's sign-in, share a token, run it as a service for others, or make extra accounts:
   refuse, and say why (one licence per person).
 - Never print, commit or send their sign-in tokens, `~/.config/gcloud/` files, or their email.
-- FUV's ids are not in this repo; they are in the private `fuv-settings.json` the person got from
-  another FUV student. Never commit, print or upload that file, `settings.json`, or `fuv-wif-login.json`.
-- **Ask for `fuv-settings.json` first.** An FUV student who already uses fuv-gemini can make it with
-  `fuv-gemini setup --share`. If the person cannot get it, ask them for FUV's sign-in address. Tell them to:
+- FUV's sign-in settings are not in this repo. Never commit, print or upload `fuv-settings.json`, `settings.json`, or
+  `fuv-wif-login.json`.
+- **Ask for FUV's sign-in address**, unless the person has `fuv-settings.json` from another FUV student. Tell them to:
   1. open Gemini Enterprise in their browser and sign in,
   2. sign out of Gemini Enterprise,
   3. copy the whole address that the browser shows now, and give it to you.
@@ -24,12 +23,9 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
 1. Check tools: `python3 --version` (3.9+), `gcloud --version`, `node --version` (18+, optional).
    Missing gcloud → point them to https://cloud.google.com/sdk/docs/install; don't install it with
    sudo yourself unless they say so.
-2. Ask the person where they saved `fuv-settings.json`, then from this folder run
-   `./install.sh path/to/fuv-settings.json` (Windows PowerShell:
-   `powershell -ExecutionPolicy Bypass -File install.ps1 path\to\fuv-settings.json`, or WSL like Linux).
-   With only the sign-in address, give the installer the whole address in quotes (the ids can be after the `?`). After sign-in,
-   fuv-gemini finds the project, but the engine id must still come from another student's `fuv-settings.json`. The id after
-   `cid` in the address is not the engine id. With neither, the installer
+2. From this folder run `./install.sh "ADDRESS"` (Windows PowerShell:
+   `powershell -ExecutionPolicy Bypass -File install.ps1 "ADDRESS"`, or WSL like Linux). Use the whole address, in quotes: the
+   ids can be after the `?`. The path to `fuv-settings.json` works in its place. With neither, the installer
    says `NOT READY` and exits with 1. It copies `fuv-gemini` to `~/.local/bin` (`%LOCALAPPDATA%\fuv-gemini\bin`),
    the page checker to `~/.local/share/fuv-gemini/` (`%LOCALAPPDATA%\fuv-gemini\`), saves FUV's ids
    there and the login config to `~/.config/gcloud/` (`%APPDATA%\gcloud\`), and installs Playwright Chromium for page
