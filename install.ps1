@@ -87,7 +87,10 @@ if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS
 # FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
 # Without a file, setup asks the person for what is missing (or, with nobody at a terminal, says what to do and fails).
 if ($IsAddress) {
-    & $Launcher setup ($SettingsFile -split '[?&]')[0]   # cmd.exe would run what follows an "&"
+    # Not through the .cmd launcher: cmd.exe would run what follows an "&", and the ids can come after it.
+    $py = @($pyCmd -split ' ')
+    $pyArgs = @($py | Select-Object -Skip 1) + @((Join-Path $BinDir "fuv-gemini"), "setup", $SettingsFile)
+    & $py[0] $pyArgs
 } elseif (Test-Path $SettingsFile) {
     & $Launcher setup $SettingsFile
 } else {

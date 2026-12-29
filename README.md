@@ -76,7 +76,7 @@ Run the installer without a path at the end. It asks you for FUV's sign-in addre
 
 Paste it when the installer asks. The normal Gemini Enterprise link does not work here. After you sign in (step 2),
 fuv-gemini finds FUV's project. **One setting is still missing: the engine id.** Google does not show it to students, so you
-get it from another student's `fuv-settings.json`.
+get it from another student's `fuv-settings.json`. (The id after `cid` in the address is a different id.)
 
 ### 2. Sign in
 

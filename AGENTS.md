@@ -27,8 +27,9 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
 2. Ask the person where they saved `fuv-settings.json`, then from this folder run
    `./install.sh path/to/fuv-settings.json` (Windows PowerShell:
    `powershell -ExecutionPolicy Bypass -File install.ps1 path\to\fuv-settings.json`, or WSL like Linux).
-   With only the sign-in address, give the installer the address in quotes, without the part from `?`. After sign-in, fuv-gemini
-   finds the project, but the engine id must still come from another student's `fuv-settings.json`. With neither, the installer
+   With only the sign-in address, give the installer the whole address in quotes (the ids can be after the `?`). After sign-in,
+   fuv-gemini finds the project, but the engine id must still come from another student's `fuv-settings.json`. The id after
+   `cid` in the address is not the engine id. With neither, the installer
    says `NOT READY` and exits with 1. It copies `fuv-gemini` to `~/.local/bin` (`%LOCALAPPDATA%\fuv-gemini\bin`),
    the page checker to `~/.local/share/fuv-gemini/` (`%LOCALAPPDATA%\fuv-gemini\`), saves FUV's ids
    there and the login config to `~/.config/gcloud/` (`%APPDATA%\gcloud\`), and installs Playwright Chromium for page

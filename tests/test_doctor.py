@@ -215,12 +215,15 @@ with tempfile.TemporaryDirectory() as tmp:
         path = "locations/global/workforcePools/pool-1/providers/prov-1"
         good = "https://auth.cloud.google/signin/" + path
         def enc(a): return urllib.parse.quote(a, safe="")
+        # what the browser shows after signing out: the ids are only in the query, after an "&"
+        signed_out = ("https://auth.cloud.google/select-session?continueUrl=" + enc("https://vertexaisearch.cloud.google/home/cid/1?csesidx=2")
+                      + "&provider_name=" + enc(path) + "&wiffid=abc")
         for bad in ("https://vertexaisearch.cloud.google.com/home/cid/1", "https://auth.cloud.google/signin", "https://example.invalid/" + path,
                     "https://auth.cloud.google.example.invalid/" + path, "https://evilcloud.google/" + path, "http://auth.cloud.google/" + path,
                     "https://[bad/" + path):
             rc, said = quiet(cli.setup, bad)
             ok(rc == 1 and config.ADDRESS_STEPS in said and not os.path.exists(config.LOGIN_CONFIG), "setup refuses %s and shows the steps" % bad[:60])
-        for a in (good, good + "?continueUrl=https://vertexaisearch.cloud.google/home/cid/1&hl=en", ' "%s" ' % good,
+        for a in (signed_out, good, good + "?continueUrl=https://vertexaisearch.cloud.google/home/cid/1&hl=en", ' "%s" ' % good,
                   "https://auth.cloud.google/x?next=" + enc(good), "https://auth.cloud.google/x?next=" + enc(enc(good))):
             made = cli._login_config(a)
             ok(made and made["audience"] == "//iam.googleapis.com/" + path and made["auth_url"].startswith("https://auth.cloud.google/"), "reads pool and provider: %s" % a[:70])
@@ -237,7 +240,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for typed, name in ((io.StringIO(good + "\n"), "no terminal"), (_In(""), "input closed"), (_In("\n"), "only Enter")):
             rc, said = guided(typed)
             ok(rc == 1 and "NOT READY" in said and config.ADDRESS_STEPS in said and not os.path.exists(config.LOGIN_CONFIG), "guided setup, %s: says what to do, fails" % name)
-        rc, said = guided(_In(good + "\n"))
+        rc, said = guided(_In(signed_out + "\n"))
         ok(rc == 0 and os.path.exists(config.LOGIN_CONFIG) and "fuv-gemini login" in said and config.NO_ENGINE in said, "guided setup saves the pasted address and says the engine is still missing")
         rc, said = guided(_In(""))
         ok(rc == 0 and config.NO_PROJECT in said and "Paste" not in said, "guided setup does not ask again for a saved address")
