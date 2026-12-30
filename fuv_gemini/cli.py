@@ -1,10 +1,10 @@
 """The terminal command fuv-gemini."""
 import difflib, json, os, signal, subprocess, sys, tempfile, urllib.error
-import re as _re, time as _time, uuid as _uuid
+import re as _re, time as _time, urllib.parse as _urlparse, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
 from .config import AGENT_MODEL, DEFAULT_MODEL, DEFAULT_TURNS, SNAPS, STATE, carbon_note
-from .transport import ask, list_models
+from .transport import ask, list_models, list_projects
 from .snapshot import snap_clean, snap_list, snap_path
 from .apply import apply_diff, diff_of
 from .loop import agent
@@ -24,9 +24,109 @@ from .notes import notes_call
 from .repl import chat
 
 
+def _save_private(dest, data):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)     # private from the first byte
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        try:
+            os.chmod(dest, 0o600)       # a file that was already there keeps its old mode
+        except OSError:
+            pass
+        json.dump(data, f, indent=2)
+
+
+def _save_ids(**ids):
+    """Update project / engine in settings.json and keep your own keys (e.g. "browser")."""
+    from .config import SETTINGS
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            mine = dict(json.load(f))
+    except (OSError, ValueError, TypeError):
+        mine = {}
+    _save_private(SETTINGS, dict(mine, **ids))
+
+
+def _login_config(address):
+    """The gcloud sign-in settings for the pool and provider in a Google sign-in address, or None. The other fields are
+    what `gcloud iam workforce-pools create-login-config` writes for every pool."""
+    address = address.strip().strip("'\"")
+    try:
+        u = _urlparse.urlsplit(address)
+        host = (u.hostname or "").lower()
+    except ValueError:
+        return None
+    if u.scheme.lower() != "https" or not ("." + host).endswith((".cloud.google", ".cloud.google.com")):
+        return None
+    text = address
+    for _ in range(3):      # the path can be inside another address, encoded once or twice
+        m = _re.search(r"locations/global/workforcePools/([a-z0-9-]+)/providers/([a-z0-9-]+)(?![\w-])", text)
+        if m:
+            return {"universe_domain": "googleapis.com", "universe_cloud_web_domain": "cloud.google",
+                    "type": "external_account_authorized_user_login_config",
+                    "audience": "//iam.googleapis.com/locations/global/workforcePools/%s/providers/%s" % m.groups(),
+                    "auth_url": "https://auth.cloud.google/authorize",
+                    "token_url": "https://sts.googleapis.com/v1/oauthtoken",
+                    "token_info_url": "https://sts.googleapis.com/v1/introspect",
+                    "revoke_url": "https://cloudoauth.googleapis.com/v1/common/revoke"}
+        text = _urlparse.unquote(text)
+    return None
+
+
+def _setup_address(address):
+    from .config import ADDRESS_STEPS, LOGIN_CONFIG
+    found = _login_config(address)
+    if not found:
+        print("fuv-gemini setup: this address does not have FUV's workforce pool and provider in it. The normal Gemini "
+              "Enterprise link does not work here.\n" + ADDRESS_STEPS, file=sys.stderr)
+        return 1
+    _save_private(LOGIN_CONFIG, found)
+    print("Sign-in address saved. Next, sign in: fuv-gemini login")
+    return 0
+
+
+def setup_guided():
+    """`fuv-gemini setup` without a file: ask for what is still missing."""
+    from .config import ADDRESS_STEPS, LOGIN_CONFIG, NO_ADDRESS, NO_PROJECT, PROJECT, has_login_config
+    if not has_login_config(LOGIN_CONFIG):
+        address = ""
+        if sys.stdin and sys.stdin.isatty():
+            print(ADDRESS_STEPS + "\n")
+            try:
+                address = input("Paste the address here and press Enter: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+        if not address:
+            print("NOT READY: fuv-gemini cannot sign in yet.\n" + NO_ADDRESS, file=sys.stderr)
+            return 1
+        return _setup_address(address)
+    print("FUV settings: already saved" if PROJECT else NO_PROJECT)
+    return 0
+
+
+def _find_project(tok):
+    """After sign-in: save FUV's project when this account sees exactly one."""
+    try:
+        projects = list_projects(tok)
+    except (OSError, ValueError) as e:
+        print("fuv-gemini login: could not look up FUV's project: %s" % e, file=sys.stderr)
+        return
+    if len(projects) == 1:
+        try:
+            _save_ids(project=projects[0])
+        except OSError as e:
+            print("fuv-gemini login: you are signed in, but FUV's project could not be saved: %s" % e, file=sys.stderr)
+            return
+        print("FUV's project: found and saved")
+    else:
+        print("fuv-gemini login: expected one Google project for this account, found %d, so none was saved. "
+              "Use fuv-settings.json from another FUV student." % len(projects), file=sys.stderr)
+
+
 def setup(path):
-    """Save FUV's ids and sign-in settings from the privately shared fuv-settings.json."""
-    from .config import SETTINGS, LOGIN_CONFIG
+    """Save FUV's ids and sign-in settings from the privately shared fuv-settings.json, or a Google sign-in address."""
+    from .config import LOGIN_CONFIG
+    if path.strip().lower().startswith(("http://", "https://")):
+        return _setup_address(path)
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -36,24 +136,51 @@ def setup(path):
     except (OSError, ValueError, KeyError, TypeError):
         print("fuv-gemini setup: %s is missing or not a valid fuv-settings.json" % path, file=sys.stderr)
         return 1
-    try:   # keep your own keys (e.g. "browser") when settings are updated
-        with open(SETTINGS, encoding="utf-8") as f:
-            mine = {k: v for k, v in json.load(f).items() if k not in ("project", "engine")}
+    _save_ids(project=d["project"], engine=d["engine"])
+    _save_private(LOGIN_CONFIG, login)
+    print("FUV settings saved. Next, sign in: fuv-gemini login")
+    return 0
+
+
+def share_settings(path=None):
+    """Write fuv-settings.json again from the saved settings, for another FUV student. It holds no sign-in or token."""
+    from .config import ENGINE, LOGIN_CONFIG, PROJECT
+    path = path or os.path.join(os.path.expanduser("~"), "fuv-settings.json")   # not the current folder: it may be a git repo
+    try:
+        with open(LOGIN_CONFIG, encoding="utf-8") as f:
+            login_config = json.load(f)
+        if not (PROJECT and login_config.get("audience")):
+            raise ValueError("incomplete")
     except (OSError, ValueError, AttributeError):
-        mine = {}
-    for dest, data in ((SETTINGS, dict(mine, project=d["project"], engine=d["engine"])), (LOGIN_CONFIG, login)):
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        try:
-            os.chmod(dest, 0o600)
-        except OSError:
-            pass
-    print('FUV settings saved. Next, sign in: gcloud auth login --login-config="%s"' % LOGIN_CONFIG)
+        print("fuv-gemini setup --share: this computer has no complete FUV settings to share", file=sys.stderr)
+        return 1
+    made = False
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        made = True
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"project": PROJECT, "engine": ENGINE, "login_config": login_config}, f, indent=2)
+    except FileExistsError:
+        print("fuv-gemini setup --share: %s already exists; send that file, or move it and try again" % path, file=sys.stderr)
+        return 1
+    except OSError as e:
+        if made:        # half a file would block the next try
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        print("fuv-gemini setup --share: could not write the file: %s" % e, file=sys.stderr)
+        return 1
+    print("Saved %s\nSend it privately, and only to FUV students. Do not post or commit it. It does not contain your "
+          "sign-in: each person signs in with their own account." % path)
     return 0
 
 
 def login(phone=False):
+    from .config import NO_ADDRESS, PROJECT, has_login_config
+    if not has_login_config(_auth.LOGIN_CONFIG):   # gcloud cannot sign in to FUV without it
+        print("fuv-gemini login: cannot sign in yet.\n" + NO_ADDRESS, file=sys.stderr)
+        return 1
     if not (_auth.phone_login() if phone else _auth.auto_login("signing in", force=True)):
         print("fuv-gemini login: sign-in did not complete", file=sys.stderr)
         return 1
@@ -64,6 +191,8 @@ def login(phone=False):
         return 1
     if tok:
         print("signed in")
+        if not PROJECT:
+            _find_project(tok)
         return 0
     print("fuv-gemini login: sign-in finished, but no access token was found", file=sys.stderr)
     return 1
@@ -433,8 +562,12 @@ def main():
     if args[:1] == ["--mcp"]:
         return mcp()
     if cmd == "setup":
-        if len(args) > 2:
-            sys.exit(_usage_hint("usage: fuv-gemini setup [PATH]", raw_args))
+        if len(args) > 2 or (args[1:] and args[1].startswith("-") and args[1] != "--share"):
+            sys.exit(_usage_hint("usage: fuv-gemini setup [PATH | ADDRESS | --share]", raw_args))
+        if args[1:] == ["--share"]:
+            sys.exit(share_settings())
+        if len(args) == 1 and not os.path.isfile("fuv-settings.json"):
+            sys.exit(setup_guided())
         sys.exit(setup(args[1] if len(args) > 1 else "fuv-settings.json"))
     if cmd in ("login", "signin") or (cmd == "log" and len(args) >= 2 and args[1].lower() == "in"):
         rest = args[2:] if cmd == "log" else args[1:]

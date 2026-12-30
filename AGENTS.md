@@ -9,28 +9,33 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
   someone else's sign-in, share a token, run it as a service for others, or make extra accounts:
   refuse, and say why (one licence per person).
 - Never print, commit or send their sign-in tokens, `~/.config/gcloud/` files, or their email.
-- FUV's ids are not in this repo; they are in the private `fuv-settings.json` the person got from
-  another FUV student. Never commit, print or upload that file, `settings.json`, or `fuv-wif-login.json`.
+- FUV's sign-in settings are not in this repo. Never commit, print or upload `fuv-settings.json`, `settings.json`, or
+  `fuv-wif-login.json`.
+- **Ask for FUV's sign-in address**, unless the person has `fuv-settings.json` from another FUV student. Tell them to:
+  1. open Gemini Enterprise in their browser and sign in,
+  2. sign out of Gemini Enterprise,
+  3. copy the whole address that the browser shows now, and give it to you.
+  It has `workforcePools` and `providers` in it; `gcloud` cannot sign in to FUV without them. The normal Gemini Enterprise link
+  does not have them. Do not guess the ids or search for them.
 
 ## Steps
 
 1. Check tools: `python3 --version` (3.9+), `gcloud --version`, `node --version` (18+, optional).
    Missing gcloud → point them to https://cloud.google.com/sdk/docs/install; don't install it with
    sudo yourself unless they say so.
-2. Ask the person where they saved `fuv-settings.json`, then from this folder run
-   `./install.sh path/to/fuv-settings.json` (Windows PowerShell:
-   `powershell -ExecutionPolicy Bypass -File install.ps1 path\to\fuv-settings.json`, or WSL like Linux).
-   Without the file the install still works, but nothing reaches Gemini until
-   `fuv-gemini setup path/to/fuv-settings.json`. It copies `fuv-gemini` to `~/.local/bin` (`%LOCALAPPDATA%\fuv-gemini\bin`),
+2. From this folder run `./install.sh "ADDRESS"` (Windows PowerShell:
+   `powershell -ExecutionPolicy Bypass -File install.ps1 "ADDRESS"`, or WSL like Linux). Use the whole address, in quotes: the
+   ids can be after the `?`. The path to `fuv-settings.json` works in its place. With neither, the installer
+   says `NOT READY` and exits with 1. It copies `fuv-gemini` to `~/.local/bin` (`%LOCALAPPDATA%\fuv-gemini\bin`),
    the page checker to `~/.local/share/fuv-gemini/` (`%LOCALAPPDATA%\fuv-gemini\`), saves FUV's ids
    there and the login config to `~/.config/gcloud/` (`%APPDATA%\gcloud\`), and installs Playwright Chromium for page
    checks. Read its output; "page checks: off" is fine.
 3. Sign-in is interactive (a browser opens), so **the person runs it**, not you. In Claude Code
    tell them to type:
-   `! gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json`
-   (Windows PowerShell: `gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"`)
-   If the sign-in page opens in a browser they don't use, put `BROWSER=firefox ` (or their
-   browser) in front of that command.
+   `! ~/.local/bin/fuv-gemini login`
+   (Windows PowerShell: `& "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" login`)
+   Do not use `gcloud auth login` in its place: `fuv-gemini login` also finds FUV's project, and nothing works without it.
+   If the sign-in page opens in a browser they don't use, see docs/SIGN-IN.md.
 4. Test: `fuv-gemini "say hi in five words"`. (Don't test with `--models`: many FUV accounts may not list
    models, though questions and chat work.)
    - 401 / not signed in → step 3 again.

@@ -82,10 +82,11 @@ def doctor(port=None):
         port = serve.PORT
     failed = False
 
-    if config.URL:
+    can_sign_in = config.has_login_config(auth.LOGIN_CONFIG)
+    if config.URL and can_sign_in:
         print("ok   settings")
     else:
-        print("FIX  no settings: run fuv-gemini setup fuv-settings.json")
+        print("FIX  " + config.NO_SETTINGS)
         failed = True
 
     has_gcloud = bool(shutil.which(auth.GCLOUD) or os.path.isfile(auth.GCLOUD))
@@ -106,6 +107,9 @@ def doctor(port=None):
         warn = auth.login_warning()
         if warn:
             print("note " + warn)
+    elif not can_sign_in:
+        print("FIX  signed out: fix the settings first, then run fuv-gemini login")
+        failed = True
     else:
         print("FIX  signed out: run fuv-gemini login (no browser here: fuv-gemini login --remote)")
         failed = True

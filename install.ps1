@@ -1,12 +1,13 @@
 # Install fuv-gemini for ONE person (you), on your own computer. See README.md.
-# Usage: install.ps1 [path\to\fuv-settings.json]
+# Usage: install.ps1 [path\to\fuv-settings.json | sign-in address]
 param([string]$SettingsFile = "fuv-settings.json")
 $ErrorActionPreference = "Stop"
-if ($PSBoundParameters.ContainsKey("SettingsFile") -and -not (Test-Path $SettingsFile)) {
+$IsAddress = $SettingsFile -match '^https?://'
+if ($PSBoundParameters.ContainsKey("SettingsFile") -and -not $IsAddress -and -not (Test-Path $SettingsFile)) {
     Write-Host "No such file: $SettingsFile (the path to your fuv-settings.json)"
     exit 1
 }
-if (Test-Path $SettingsFile) { $SettingsFile = (Resolve-Path $SettingsFile).Path }   # before moving to the repo folder
+if (-not $IsAddress -and (Test-Path $SettingsFile)) { $SettingsFile = (Resolve-Path $SettingsFile).Path }   # before moving to the repo folder
 Set-Location $PSScriptRoot
 $PW_VERSION = "1.62.1"
 
@@ -52,16 +53,6 @@ Copy-Item -Force "check-page.js" (Join-Path $DataDir "check-page.js")
 
 Write-Host "installed: $Launcher"
 
-# FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
-if (Test-Path $SettingsFile) {
-    & $Launcher setup $SettingsFile
-    if ($LASTEXITCODE -ne 0) { exit 1 }
-} elseif (Test-Path (Join-Path $DataDir "settings.json")) {
-    Write-Host "FUV settings: already saved"
-} else {
-    Write-Host "FUV settings: none yet. Get fuv-settings.json from whoever shared fuv-gemini, then: install.ps1 path\to\fuv-settings.json"
-}
-
 # Page checks (optional): Node 18+ and Playwright's Chromium.
 if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS -ne "1")) {
     Push-Location $DataDir
@@ -93,6 +84,20 @@ if ((Get-Command node -ErrorAction SilentlyContinue) -and ($env:SKIP_PAGE_CHECKS
     Write-Host "page checks: off (no node found; install Node 18+ and rerun to turn them on)"
 }
 
+# The sign-in settings are not in the repo: they come from FUV's sign-in address, or a privately shared fuv-settings.json.
+# With neither, setup asks the person for the address (or, with nobody at a terminal, says what to do and fails).
+if ($IsAddress) {
+    # Not through the .cmd launcher: cmd.exe would run what follows an "&", and the ids can come after it.
+    $py = @($pyCmd -split ' ')
+    $pyArgs = @($py | Select-Object -Skip 1) + @((Join-Path $BinDir "fuv-gemini"), "setup", $SettingsFile)
+    & $py[0] $pyArgs
+} elseif (Test-Path $SettingsFile) {
+    & $Launcher setup $SettingsFile
+} else {
+    & $Launcher setup
+}
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
 $pathEntries = ($env:PATH -split ';') | ForEach-Object { $_.TrimEnd('\') }
 if ($pathEntries -notcontains $BinDir.TrimEnd('\')) {
     Write-Host "Add $BinDir to your PATH."
@@ -102,7 +107,7 @@ Write-Host @'
 
 Next:
   1. Sign in with YOUR FUV account:
-       gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"
+       fuv-gemini login
   2. Test:   fuv-gemini "say hi in five words"
   3. Add to Claude Code:
        claude mcp add --scope user fuv-gemini -- "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" --mcp

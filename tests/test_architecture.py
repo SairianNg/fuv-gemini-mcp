@@ -101,7 +101,7 @@ ok(not loops, "no import cycles %s" % (loops or ""))
 # Copied code: the same statement twice, whatever its variables are called. Copies that were here before the rule
 # are counted per file (how many extra copies); a number only goes down. A new copy: make one function of it and call that.
 COPY_SIZE = 22      # syntax nodes; smaller repeats are ordinary Python
-KNOWN_COPIES = {"apply.py": 2, "auth.py": 2, "checks.py": 2, "cli.py": 1, "cli.py + repl.py": 1, "loop.py": 2, "pictures.py": 1, "vision.py": 14}
+KNOWN_COPIES = {"apply.py": 2, "auth.py": 2, "checks.py": 2, "cli.py": 1, "loop.py": 2, "pictures.py": 1, "vision.py": 14}
 
 
 def shape(stmt):

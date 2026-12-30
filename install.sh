@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Install fuv-gemini for ONE person (you), on your own computer. See README.md.
 set -euo pipefail
-# Usage: ./install.sh [path/to/fuv-settings.json]   (a relative path is read from where you ran it)
+# Usage: ./install.sh [path/to/fuv-settings.json | sign-in address]   (a relative path is read from where you ran it)
 SETTINGS_ARG=""
+case "${1:-}" in
+  http://*|https://*) SETTINGS_ARG="$1"; set -- ;;   # FUV's sign-in address: `fuv-gemini setup` reads it
+esac
 if [ -n "${1:-}" ]; then
   [ -f "$1" ] || { echo "No such file: $1 (the path to your fuv-settings.json)"; exit 1; }
   SETTINGS_ARG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -34,18 +37,17 @@ else
   echo "page checks: off (no node found; install Node 18+ and rerun to turn them on)"
 fi
 
-# FUV's ids are not in the repo: they come from the privately shared fuv-settings.json.
-SETTINGS_FILE="${SETTINGS_ARG:-fuv-settings.json}"
-if [ -f "$SETTINGS_FILE" ]; then ~/.local/bin/fuv-gemini setup "$SETTINGS_FILE" || exit 1
-elif [ -f ~/.local/share/fuv-gemini/settings.json ]; then echo "FUV settings: already saved"
-else echo "FUV settings: none yet. Get fuv-settings.json from whoever shared fuv-gemini, then: ./install.sh path/to/fuv-settings.json"; fi
+# The sign-in settings are not in the repo: they come from FUV's sign-in address, or a privately shared fuv-settings.json.
+# With neither, setup asks the person for the address (or, with nobody at a terminal, says what to do and fails).
+if [ -n "$SETTINGS_ARG" ]; then ~/.local/bin/fuv-gemini setup "$SETTINGS_ARG" || exit 1
+else ~/.local/bin/fuv-gemini setup || exit 1; fi      # reads fuv-settings.json in this folder when it is there
 
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to your PATH." ;; esac
 cat <<'MSG'
 
 Next:
   1. Sign in with YOUR FUV account:
-       gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json
+       ~/.local/bin/fuv-gemini login
   2. Test:   fuv-gemini "say hi in five words"
   3. Add to Claude Code:
        claude mcp add --scope user fuv-gemini -- ~/.local/bin/fuv-gemini --mcp
