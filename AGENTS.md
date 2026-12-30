@@ -32,10 +32,10 @@ computer. Human guide: README.md. Full spec and limits: SPEC.md.
    checks. Read its output; "page checks: off" is fine.
 3. Sign-in is interactive (a browser opens), so **the person runs it**, not you. In Claude Code
    tell them to type:
-   `! gcloud auth login --login-config=$HOME/.config/gcloud/fuv-wif-login.json`
-   (Windows PowerShell: `gcloud auth login --login-config="$env:APPDATA\gcloud\fuv-wif-login.json"`)
-   If the sign-in page opens in a browser they don't use, put `BROWSER=firefox ` (or their
-   browser) in front of that command.
+   `! ~/.local/bin/fuv-gemini login`
+   (Windows PowerShell: `& "$env:LOCALAPPDATA\fuv-gemini\bin\fuv-gemini.cmd" login`)
+   Do not use `gcloud auth login` in its place: `fuv-gemini login` also finds FUV's project, and nothing works without it.
+   If the sign-in page opens in a browser they don't use, see docs/SIGN-IN.md.
 4. Test: `fuv-gemini "say hi in five words"`. (Don't test with `--models`: many FUV accounts may not list
    models, though questions and chat work.)
    - 401 / not signed in → step 3 again.

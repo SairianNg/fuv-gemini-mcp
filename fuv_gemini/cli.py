@@ -26,12 +26,13 @@ from .repl import chat
 
 def _save_private(dest, data):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with open(dest, "w", encoding="utf-8") as f:
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)     # private from the first byte
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        try:
+            os.chmod(dest, 0o600)       # a file that was already there keeps its old mode
+        except OSError:
+            pass
         json.dump(data, f, indent=2)
-    try:
-        os.chmod(dest, 0o600)
-    except OSError:
-        pass
 
 
 def _save_ids(**ids):
@@ -85,8 +86,8 @@ def _setup_address(address):
 
 def setup_guided():
     """`fuv-gemini setup` without a file: ask for what is still missing."""
-    from .config import ADDRESS_STEPS, LOGIN_CONFIG, NO_ADDRESS, NO_PROJECT, PROJECT
-    if not os.path.isfile(LOGIN_CONFIG):
+    from .config import ADDRESS_STEPS, LOGIN_CONFIG, NO_ADDRESS, NO_PROJECT, PROJECT, has_login_config
+    if not has_login_config(LOGIN_CONFIG):
         address = ""
         if sys.stdin and sys.stdin.isatty():
             print(ADDRESS_STEPS + "\n")
@@ -110,7 +111,11 @@ def _find_project(tok):
         print("fuv-gemini login: could not look up FUV's project: %s" % e, file=sys.stderr)
         return
     if len(projects) == 1:
-        _save_ids(project=projects[0])
+        try:
+            _save_ids(project=projects[0])
+        except OSError as e:
+            print("fuv-gemini login: you are signed in, but FUV's project could not be saved: %s" % e, file=sys.stderr)
+            return
         print("FUV's project: found and saved")
     else:
         print("fuv-gemini login: expected one Google project for this account, found %d, so none was saved. "
@@ -149,14 +154,21 @@ def share_settings(path=None):
     except (OSError, ValueError, AttributeError):
         print("fuv-gemini setup --share: this computer has no complete FUV settings to share", file=sys.stderr)
         return 1
+    made = False
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        made = True
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"project": PROJECT, "engine": ENGINE, "login_config": login_config}, f, indent=2)
     except FileExistsError:
         print("fuv-gemini setup --share: %s already exists; send that file, or move it and try again" % path, file=sys.stderr)
         return 1
     except OSError as e:
+        if made:        # half a file would block the next try
+            try:
+                os.remove(path)
+            except OSError:
+                pass
         print("fuv-gemini setup --share: could not write the file: %s" % e, file=sys.stderr)
         return 1
     print("Saved %s\nSend it privately, and only to FUV students. Do not post or commit it. It does not contain your "
@@ -165,8 +177,8 @@ def share_settings(path=None):
 
 
 def login(phone=False):
-    from .config import NO_ADDRESS, PROJECT
-    if not os.path.isfile(_auth.LOGIN_CONFIG):   # gcloud cannot sign in to FUV without it
+    from .config import NO_ADDRESS, PROJECT, has_login_config
+    if not has_login_config(_auth.LOGIN_CONFIG):   # gcloud cannot sign in to FUV without it
         print("fuv-gemini login: cannot sign in yet.\n" + NO_ADDRESS, file=sys.stderr)
         return 1
     if not (_auth.phone_login() if phone else _auth.auto_login("signing in", force=True)):

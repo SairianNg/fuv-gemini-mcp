@@ -150,7 +150,7 @@ Run `fuv-gemini doctor` first.
 | --- | --- |
 | `Not signed in` or `HTTP 401` | `fuv-gemini login` |
 | Sign-in hangs, or opens in the wrong browser | [Sign-in help](docs/SIGN-IN.md) |
-| `No FUV settings yet` or `NOT READY` | Run `fuv-gemini setup`. It asks for what is missing ([where to find it](#set-up-without-the-file)). |
+| `No FUV settings yet` or `NOT READY` | Run `fuv-gemini setup`. It asks for what is missing ([where to find it](#find-the-sign-in-address)). |
 | `HTTP 403 PERMISSION_DENIED` | Your account has no access. Ask FUV's Gemini Enterprise admin; don't borrow a sign-in. |
 | `HTTP 403` only with `--models` | Normal for some accounts. Questions still work. |
 | `ECONNREFUSED` in OpenCode | Start `fuv-gemini serve` (or launch with `fuv-gemini opencode`). Check `fuv-gemini doctor` if it persists. |

@@ -4,6 +4,10 @@ import contextlib, io, json, os, subprocess, sys, tempfile, urllib.error, urllib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from fuv_gemini import auth, cli, config, doctor as D, transport
 
+_login_dir = tempfile.TemporaryDirectory()
+LOGIN_FILE = os.path.join(_login_dir.name, "login.json")      # usable sign-in settings, made up
+with open(LOGIN_FILE, "w", encoding="utf-8") as _f:
+    _f.write('{"audience": "made-up"}')
 fails = []
 
 
@@ -47,7 +51,7 @@ def run_doctor(**overrides):
     try:
         config.URL = overrides.get("url", "https://example.invalid/v1/assistants/default:streamAssist")
         config.PROJECT = "test-project"
-        auth.LOGIN_CONFIG = overrides.get("login_config", __file__)   # any file that exists
+        auth.LOGIN_CONFIG = overrides.get("login_config", LOGIN_FILE)
         D.shutil.which = overrides.get("which", lambda x: "/usr/bin/gcloud")
         auth._print_token = overrides.get("print_token", lambda: "secret-token-value")
         auth.login_warning = overrides.get("login_warning", lambda: None)
@@ -123,7 +127,7 @@ saved_pt = auth._print_token
 saved_argv = sys.argv[:]
 saved_env = os.environ.get("FUV_GEMINI_AUTO_LOGIN")
 saved_doc = cli.doctor
-saved_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, __file__   # any file that exists
+saved_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, LOGIN_FILE
 saved_ids, (config.PROJECT, config.ENGINE) = (config.PROJECT, config.ENGINE), ("p", "e")   # saved: login looks nothing up
 try:
     calls = []
@@ -244,6 +248,22 @@ with tempfile.TemporaryDirectory() as tmp:
         ok(rc == 0 and os.path.exists(config.LOGIN_CONFIG) and "fuv-gemini login" in said and "missing" not in said, "guided setup saves the pasted address; nothing else is asked for")
         rc, said = guided(_In(""))
         ok(rc == 0 and config.NO_PROJECT in said and "Paste" not in said, "guided setup does not ask again for a saved address")
+        for broken in ("", "{}", "[]", "not json"):
+            with open(config.LOGIN_CONFIG, "w", encoding="utf-8") as f:
+                f.write(broken)
+            rc, said = guided(_In(""))
+            ok(rc == 1 and "NOT READY" in said, "guided setup asks again when the saved sign-in settings are %r" % broken)
+        rc, said = guided(_In(signed_out + "\n"))
+        ok(rc == 0 and config.has_login_config(config.LOGIN_CONFIG), "and the pasted address repairs them")
+        if os.name == "posix":
+            ok(os.stat(config.LOGIN_CONFIG).st_mode & 0o777 == 0o600, "the sign-in settings are private")
+            modes, real_dump = [], json.dump
+            json.dump = lambda d, f, **k: (modes.append(os.fstat(f.fileno()).st_mode & 0o777), real_dump(d, f, **k))
+            try:
+                cli._save_private(os.path.join(tmp, "c", "new.json"), {"a": 1})
+            finally:
+                json.dump = real_dump
+            ok(modes == [0o600], "a new settings file is private before anything is written")
         config.PROJECT, config.ENGINE = "p", "e"
         rc, said = guided(_In(""))
         ok(rc == 0 and said.strip() == "FUV settings: already saved", "guided setup with everything saved asks nothing")
@@ -260,6 +280,18 @@ with tempfile.TemporaryDirectory() as tmp:
             transport._open = lambda req, timeout=0: (_ for _ in ()).throw(_http_err(403))
             rc, said = quiet(cli.login)
             ok(rc == 0 and "could not look up" in said, "login: a failed project lookup does not undo the sign-in")
+            pages = [{"projects": [{"projectId": "a", "lifecycleState": "ACTIVE"}], "nextPageToken": "t&2"},
+                     {"projects": [{"projectId": "b", "lifecycleState": "ACTIVE"}]}]
+            urls = []
+            transport._open = lambda req, timeout=0: (urls.append(req.full_url), _FakeResp(pages[len(urls) - 1]))[1]
+            ok(transport.list_projects("tok") == ["a", "b"] and urls[1].endswith("?pageToken=t%262"), "the project lookup reads every page")
+            transport._open = lambda req, timeout=0: _FakeResp(pages[1])
+            real_save, cli._save_ids = cli._save_ids, lambda **k: (_ for _ in ()).throw(PermissionError("read-only"))
+            try:
+                rc, said = quiet(cli.login)
+            finally:
+                cli._save_ids = real_save
+            ok(rc == 0 and "could not be saved" in said and "found and saved" not in said, "login: a failed save does not undo the sign-in")
         finally:
             auth.LOGIN_CONFIG, auth.auto_login, auth._print_token, transport._open = keep_login
         os.remove(config.SETTINGS); os.remove(config.LOGIN_CONFIG)
@@ -272,6 +304,12 @@ with tempfile.TemporaryDirectory() as tmp:
             json.dump(first, f)
         rc, said = quiet(cli.setup, src)
         config.PROJECT, config.ENGINE = config._settings()["project"], config._settings()["engine"]
+        real_dump, json.dump = json.dump, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            rc2, said = quiet(cli.share_settings, shared)
+        finally:
+            json.dump = real_dump
+        ok(rc2 == 1 and not os.path.exists(shared), "setup --share leaves no half-written file")
         rc2, said = quiet(cli.share_settings, shared)
         with open(shared, encoding="utf-8") as f:
             ok(rc == rc2 == 0 and json.load(f) == first, "setup --share gives back the file that setup read")

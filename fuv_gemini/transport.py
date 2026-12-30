@@ -1,5 +1,5 @@
 """Talking to Gemini Enterprise: streamAssist requests, stream parsing, ask()."""
-import contextlib, http.client, json, os, socket, subprocess, sys, threading, urllib.error, urllib.request
+import contextlib, http.client, json, os, socket, subprocess, sys, threading, urllib.error, urllib.parse, urllib.request
 import re as _re, time as _time, uuid as _uuid
 import shutil as _shutil
 from pathlib import Path as _Path
@@ -95,10 +95,17 @@ def _pause(seconds, gone):
 
 def list_projects(tok):
     """Ids of the active Google projects this account can see (an FUV student sees one). For setup: PROJECT is not known yet."""
-    req = urllib.request.Request("https://cloudresourcemanager.googleapis.com/v1/projects",
-                                 headers={"Authorization": "Bearer " + tok})
-    with _open(req, timeout=CONNECT_TIMEOUT) as r:
-        found = json.loads(r.read()).get("projects") or []
+    found, page = [], ""
+    while True:
+        req = urllib.request.Request("https://cloudresourcemanager.googleapis.com/v1/projects"
+                                     + ("?" + urllib.parse.urlencode({"pageToken": page}) if page else ""),
+                                     headers={"Authorization": "Bearer " + tok})
+        with _open(req, timeout=CONNECT_TIMEOUT) as r:
+            d = json.loads(r.read())
+        found += d.get("projects") or []
+        last, page = page, d.get("nextPageToken") or ""
+        if not page or page == last:
+            break
     return [p["projectId"] for p in found if p.get("lifecycleState") == "ACTIVE" and p.get("projectId")]
 
 

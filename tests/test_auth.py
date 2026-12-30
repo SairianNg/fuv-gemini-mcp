@@ -255,7 +255,11 @@ try:
     auth.auto_login = lambda why, force=False: calls.append("browser") or True
     auth._print_token = lambda: "tok"
     from fuv_gemini import config as _config
-    real_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, __file__   # any file that exists
+    _login_dir = tempfile.TemporaryDirectory()
+    login_file = os.path.join(_login_dir.name, "login.json")
+    with open(login_file, "w", encoding="utf-8") as f:
+        f.write('{"audience": "made-up"}')
+    real_cfg, auth.LOGIN_CONFIG = auth.LOGIN_CONFIG, login_file
     real_ids, (_config.PROJECT, _config.ENGINE) = (_config.PROJECT, _config.ENGINE), ("p", "e")   # saved: login looks nothing up
     with contextlib.redirect_stdout(io.StringIO()):
         ok(cli.login(phone=True) == 0 and cli.login() == 0 and calls == ["phone", "browser"], "login --phone uses the phone sign-in, plain login the browser")

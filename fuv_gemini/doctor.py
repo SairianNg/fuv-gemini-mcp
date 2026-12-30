@@ -82,7 +82,7 @@ def doctor(port=None):
         port = serve.PORT
     failed = False
 
-    can_sign_in = os.path.isfile(auth.LOGIN_CONFIG)
+    can_sign_in = config.has_login_config(auth.LOGIN_CONFIG)
     if config.URL and can_sign_in:
         print("ok   settings")
     else:

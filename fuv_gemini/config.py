@@ -25,6 +25,15 @@ def _settings():
         return {}
 
 
+def has_login_config(path):
+    """Whether the sign-in settings are there and usable: an empty or damaged file counts as missing."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return bool(json.load(f).get("audience"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 PROJECT = os.environ.get("FUV_GEMINI_PROJECT") or _settings().get("project")
 # FUV's engine id is the project id, "_" and this number. Google does not let students look the engine id up, so the number is
 # here. Do not write the whole engine id here: it has the project id in it.
@@ -45,7 +54,7 @@ ADDRESS_STEPS = """To sign in, fuv-gemini needs FUV's sign-in address. You can f
 NO_ADDRESS = (ADDRESS_STEPS + "\nThen run `fuv-gemini setup` and paste the address.\n"
               "Do you have the file fuv-settings.json? Then run: fuv-gemini setup path/to/fuv-settings.json")
 NO_PROJECT = "FUV's project is not saved yet. Run `fuv-gemini login`: it finds the project after you sign in."
-NO_SETTINGS = NO_PROJECT if os.path.isfile(LOGIN_CONFIG) else "No FUV settings yet. " + NO_ADDRESS
+NO_SETTINGS = NO_PROJECT if has_login_config(LOGIN_CONFIG) else "No FUV settings yet. " + NO_ADDRESS
 
 
 # Gemini 4: carbon = flagship, neon = middle, hydrogen = fast everyday, argon = efficient reasoning.
