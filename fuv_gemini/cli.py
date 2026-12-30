@@ -14,7 +14,7 @@ from . import mapaccess
 from .serve import PORT, serve
 from .stats import format_stats
 from .jobspec import TEXT_DONE_WHEN, spec_from_text
-from . import auth as _auth
+from . import auth as _auth, transport as _transport
 from .auth import renew_if_old
 from .doctor import doctor, probe_serve, serve_status
 from .ocfg import configured_port, settings_files
@@ -288,6 +288,31 @@ def _usage_hint(usage, raw_args):
     if any(not a.startswith("-") for a in raw_args[1:]):
         return '%s\nTo ask Gemini a question, use: fuv-gemini ask "%s"' % (usage, " ".join(raw_args))
     return usage
+
+
+def _quoted(text, always=False):
+    """`text` as one argument to paste into the shell (PowerShell on Windows): "..." where that is safe, else '...'."""
+    if not always and _re.fullmatch(r"[\w./:\\=+-]+" if sys.platform == "win32" else r"[\w./:=+-]+", text):
+        return text
+    if not _re.search(r'["$`]' if sys.platform == "win32" else r'["$`\\!]', text):
+        return '"%s"' % text
+    return "'%s'" % text.replace("'", "''" if sys.platform == "win32" else "'\\''")
+
+
+def _mistyped(args):
+    """What to say when `args` looks like a mistyped command (`logn`, `maps --allow`), or None when it is a question."""
+    if not args or len(args[0].split()) != 1:
+        return None
+    word, rest = args[0], args[1:]
+    guess = difflib.get_close_matches(word.lower(), COMMANDS, n=1, cutoff=0.6)
+    options = [bool(_re.match(r"--?[A-Za-z]", a)) for a in rest]
+    # `maps of Vietnam` is a question; an option right after the word means a command was meant
+    if rest and not (options[0] and (guess or all(options))):
+        return None
+    typed = " ".join(_quoted(a) for a in rest)
+    hint = "" if not guess else " Did you mean: fuv-gemini %s %s" % (guess[0], typed) if rest else " Did you mean %s?" % guess[0]
+    return 'Unknown command "%s".%s%sTo ask Gemini, use: fuv-gemini ask %s' % (
+        word, hint, "\n" if rest else " ", _quoted(" ".join(args), always=True))
 
 
 def _clean_cmd(args, raw_args):
@@ -745,11 +770,9 @@ def main():
         else:
             print(sys.modules[__package__].__doc__)
             return
-    if not explicit_ask and not has_ask_flag and len(args) == 1 and len(args[0].split()) == 1:
-        word = args[0]
-        guess = difflib.get_close_matches(word.lower(), COMMANDS, n=1, cutoff=0.6)
-        hint = " Did you mean %s?" % guess[0] if guess else ""
-        sys.exit('Unknown command "%s".%s To ask Gemini, use: fuv-gemini ask "%s"' % (word, hint, word))
+    mistyped = None if explicit_ask or has_ask_flag else _mistyped(args)
+    if mistyped:
+        sys.exit(mistyped)
     if not args and sys.stdin.isatty():
         print(sys.modules[__package__].__doc__)
         return
@@ -768,4 +791,6 @@ def main():
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         open(STATE, "w", encoding="utf-8").write(sess)
     print(out)
+    if out == _transport.GREETING:
+        print("For the list of commands, use: fuv-gemini help")
 

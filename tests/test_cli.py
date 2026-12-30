@@ -107,6 +107,34 @@ for word, want_guess in [("logn", "login"), ("doctro", "doctor"), ("status", Non
     if want_guess:
         ok(("Did you mean %s?" % want_guess) in r["exit"], "typo %r suggests %s" % (word, want_guess))
 
+# 1b. The same with options after the word (issue #43); run_cli fails if anything reaches Gemini
+for argv, want in [
+    (["maps", "--allow"], 'Unknown command "maps". Did you mean: fuv-gemini map --allow\nTo ask Gemini, use: fuv-gemini ask "maps --allow"'),
+    (["maps", "--dir", "my project", "--allow"], 'Did you mean: fuv-gemini map --dir "my project" --allow'),
+    (["logn", "--remote"], "Did you mean: fuv-gemini login --remote"),
+    (["Maps", "--allow"], "Did you mean: fuv-gemini map --allow"),
+    (["xyzzy", "--foo", "-b"], 'Unknown command "xyzzy".\nTo ask Gemini'),
+]:
+    r = run_cli(argv)
+    ok(r["code"] != 0 and want in r["exit"] and not r["asked"], "%r: stopped, says %r" % (argv, want[:60]))
+real_platform = sys.platform
+try:
+    for plat, cases in (("linux", (("a.py", "a.py"), ("my(project)", '"my(project)"'), ("a b", '"a b"'), ("$HOME", "'$HOME'"), ("it's $5", "'it'\\''s $5'"), ("", '""'))),
+                        ("win32", (("C:\\a", "C:\\a"), ("my(project)", '"my(project)"'), ("a;b", '"a;b"'), ("$x", "'$x'"), ("it's $5", "'it''s $5'")))):
+        sys.platform = plat
+        for text, want in cases:
+            ok(cli._quoted(text) == want, "%s: %r is shown as %s" % (plat, text, want))
+finally:
+    sys.platform = real_platform
+r = run_cli(["maps", "--dir", "my(project)", "--allow"])
+ok('fuv-gemini map --dir "my(project)" --allow' in r["exit"], "the corrected command can be pasted into the shell")
+for argv in (["maps", "of", "Vietnam"], ["explain", "-rf", "in", "rm"], ["math", "-", "what", "is", "it"], ["maps of Vietnam --allow"],
+             ["maps", "of", "Vietnam", "--allow"], ["temperature", "-5", "in", "Fahrenheit"]):
+    r = run_cli(argv, ask_fn=lambda q, *a, **k: ("got: " + q, None))
+    ok("got: " + " ".join(argv) in r["out"], "%r is still a question" % argv)
+r = run_cli(["ask", "hi"], ask_fn=lambda *a, **k: (cli._transport.GREETING, None))
+ok(cli._transport.GREETING in r["out"] and "fuv-gemini help" in r["out"], "a skipped greeting: points to the list of commands")
+
 # 2. B: Explicit `ask` always asks Gemini, even for a single word or a command name
 for argv, want_q in [
     (["ask", "logn"], "logn"),

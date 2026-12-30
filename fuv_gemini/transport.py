@@ -8,6 +8,7 @@ from . import auth as _auth, stats as _stats
 from .parse import _DEC
 
 _CTX = threading.local()
+GREETING = "Gemini skipped this because it looked like a greeting, not a question. Try asking a question."
 
 
 class NotSent(Exception):
@@ -197,7 +198,7 @@ def ask(question, session=None, web=False, model=None):
                     sources.append(s.strip())
     out = r.text.strip()
     if not out and "NON_ASSIST_SEEKING_QUERY_IGNORED" in skipped:   # e.g. a bare "say hello"
-        out = "Gemini skipped this because it looked like a greeting, not a question. Try asking a question."
+        out = GREETING
     elif not out:
         out = "(no answer, state %s%s)" % (state, ": " + ", ".join(skipped) if skipped else "")
     if sources:
