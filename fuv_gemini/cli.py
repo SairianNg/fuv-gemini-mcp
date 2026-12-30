@@ -161,6 +161,15 @@ def _usage_hint(usage, raw_args):
     return usage
 
 
+def _quoted(text, always=False):
+    """`text` as one argument to paste into the shell (PowerShell on Windows): "..." where that is safe, else '...'."""
+    if not always and _re.fullmatch(r"[\w./:\\=+-]+" if sys.platform == "win32" else r"[\w./:=+-]+", text):
+        return text
+    if not _re.search(r'["$`]' if sys.platform == "win32" else r'["$`\\!]', text):
+        return '"%s"' % text
+    return "'%s'" % text.replace("'", "''" if sys.platform == "win32" else "'\\''")
+
+
 def _mistyped(args):
     """What to say when `args` looks like a mistyped command (`logn`, `maps --allow`), or None when it is a question."""
     if not args or len(args[0].split()) != 1:
@@ -171,10 +180,10 @@ def _mistyped(args):
     # `maps of Vietnam` is a question; an option right after the word means a command was meant
     if rest and not (options[0] and (guess or all(options))):
         return None
-    typed = " ".join('"%s"' % a if " " in a else a for a in rest)
+    typed = " ".join(_quoted(a) for a in rest)
     hint = "" if not guess else " Did you mean: fuv-gemini %s %s" % (guess[0], typed) if rest else " Did you mean %s?" % guess[0]
-    return 'Unknown command "%s".%s%sTo ask Gemini, use: fuv-gemini ask "%s"' % (
-        word, hint, "\n" if rest else " ", " ".join(args).replace('"', "'"))
+    return 'Unknown command "%s".%s%sTo ask Gemini, use: fuv-gemini ask %s' % (
+        word, hint, "\n" if rest else " ", _quoted(" ".join(args), always=True))
 
 
 def _clean_cmd(args, raw_args):

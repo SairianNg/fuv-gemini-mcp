@@ -117,6 +117,17 @@ for argv, want in [
 ]:
     r = run_cli(argv)
     ok(r["code"] != 0 and want in r["exit"] and not r["asked"], "%r: stopped, says %r" % (argv, want[:60]))
+real_platform = sys.platform
+try:
+    for plat, cases in (("linux", (("a.py", "a.py"), ("my(project)", '"my(project)"'), ("a b", '"a b"'), ("$HOME", "'$HOME'"), ("it's $5", "'it'\\''s $5'"), ("", '""'))),
+                        ("win32", (("C:\\a", "C:\\a"), ("my(project)", '"my(project)"'), ("a;b", '"a;b"'), ("$x", "'$x'"), ("it's $5", "'it''s $5'")))):
+        sys.platform = plat
+        for text, want in cases:
+            ok(cli._quoted(text) == want, "%s: %r is shown as %s" % (plat, text, want))
+finally:
+    sys.platform = real_platform
+r = run_cli(["maps", "--dir", "my(project)", "--allow"])
+ok('fuv-gemini map --dir "my(project)" --allow' in r["exit"], "the corrected command can be pasted into the shell")
 for argv in (["maps", "of", "Vietnam"], ["explain", "-rf", "in", "rm"], ["math", "-", "what", "is", "it"], ["maps of Vietnam --allow"],
              ["maps", "of", "Vietnam", "--allow"], ["temperature", "-5", "in", "Fahrenheit"]):
     r = run_cli(argv, ask_fn=lambda q, *a, **k: ("got: " + q, None))
